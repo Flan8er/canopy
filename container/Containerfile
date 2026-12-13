@@ -1,0 +1,47 @@
+# The Canopy development container: Rust, GPUI's Linux libraries, a virtual display served over
+# VNC, and sshd for editors that connect over SSH (Zed). The same image backs
+# .devcontainer/devcontainer.json (VS Code) and plain `docker run`. See container/README.md.
+
+FROM mcr.microsoft.com/devcontainers/rust:2-1-bookworm
+
+# GPUI on Linux (X11 and Wayland, wgpu renderer), software rendering (Mesa llvmpipe), the virtual
+# display and VNC server, sshd, and git for the simulation.
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        build-essential clang mold pkg-config cmake \
+        libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev \
+        libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev libxcb-xkb-dev libxcursor-dev libxrandr-dev libxi-dev \
+        libvulkan1 libvulkan-dev mesa-vulkan-drivers libgl1-mesa-dri libegl1 libegl-mesa0 libgles2 \
+        libssl-dev libzstd-dev libsqlite3-dev \
+        xvfb x11vnc x11-utils xdotool imagemagick dbus-x11 \
+        fonts-dejavu-core fonts-noto-core \
+        openssh-server git git-lfs \
+    && rm -rf /var/lib/apt/lists/*
+
+# The toolchain pinned in rust-toolchain.toml, installed now so the first build doesn't fetch it.
+COPY rust-toolchain.toml /tmp/toolchain/rust-toolchain.toml
+RUN channel="$(sed -n 's/^channel = "\(.*\)"/\1/p' /tmp/toolchain/rust-toolchain.toml)" \
+    && rustup toolchain install "$channel" --profile minimal -c rustfmt,clippy,rust-analyzer,rust-src \
+    && rustup default "$channel" \
+    && chmod -R a+w "$RUSTUP_HOME" "$CARGO_HOME"
+
+# sshd: key login only, as the `vscode` user. Started only when a key is given (SSH_PUBKEY).
+RUN mkdir -p /run/sshd \
+    && sed -i 's/^#\?PasswordAuthentication .*/PasswordAuthentication no/' /etc/ssh/sshd_config \
+    && sed -i 's/^#\?PermitRootLogin .*/PermitRootLogin no/' /etc/ssh/sshd_config
+
+# The environment every process sees: these lines are its only definition. Docker, VS Code and
+# `exec` get it directly; /etc/environment, written from it here, gives it to SSH sessions.
+# VK_ICD_FILENAMES hides software Vulkan (lavapipe): it renders but never reaches the Xvfb window,
+# and software GL does.
+ENV CARGO_TARGET_DIR=/cache/target \
+    DISPLAY=:1 \
+    LIBGL_ALWAYS_SOFTWARE=1 \
+    VK_ICD_FILENAMES=/nonexistent.json \
+    XDG_RUNTIME_DIR=/tmp/xdg-vscode
+RUN printenv | grep -vE '^(HOSTNAME|HOME|PWD|SHLVL|_)=' >/etc/environment
+
+COPY container/entrypoint.sh /usr/local/bin/canopy-entrypoint
+RUN chmod +x /usr/local/bin/canopy-entrypoint
+
+EXPOSE 22 5900
+ENTRYPOINT ["/usr/local/bin/canopy-entrypoint"]

@@ -1,0 +1,26 @@
+// VS Code (Dev Containers extension) and the devcontainer CLI. The image is the same one
+// container/up.sh runs: container/Containerfile is its only definition.
+{
+  "name": "Canopy",
+  "build": {
+    "dockerfile": "../container/Containerfile",
+    "context": ".."
+  },
+  // Keep the image's entrypoint: it starts the virtual display and VNC.
+  "overrideCommand": false,
+  // The same paths as container/up.sh, so scripts and docs work either way.
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind",
+  "workspaceFolder": "/workspace",
+  "mounts": ["source=canopy-cache,target=/cache,type=volume"],
+  "remoteUser": "vscode",
+  // The app's window: open vnc://localhost:<forwarded port>, password in container/.state/vnc-password.
+  "forwardPorts": [5900],
+  "portsAttributes": {
+    "5900": { "label": "App window (VNC)", "onAutoForward": "notify" }
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": ["rust-lang.rust-analyzer", "tamasfe.even-better-toml"]
+    }
+  }
+}

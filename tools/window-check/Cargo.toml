@@ -1,0 +1,11 @@
+[package]
+name = "window-check"
+description = "Opens one GPUI window, to check that the dev container can show it over VNC."
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+gpui.workspace = true
+gpui_platform.workspace = true
+env_logger = "0.11"
