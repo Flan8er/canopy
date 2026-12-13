@@ -16,8 +16,10 @@ pub struct Theme {
     pub surface: Hsla,
     pub surface_alt: Hsla,
     pub hover: Hsla,
-    /// Ice blue: the selected row.
+    /// Ice blue: what's selected or active.
     pub selected: Hsla,
+    /// Ice blue, solid: the active tab's underline, a chosen tile's edge.
+    pub accent: Hsla,
     pub border: Hsla,
     pub text: Hsla,
     pub text_muted: Hsla,
@@ -48,6 +50,7 @@ impl Theme {
             surface_alt: c(rgb(0xf8fafb)),
             hover: c(rgba(0x1b27330a)),
             selected: c(rgba(0x5aa9e61f)),
+            accent: c(rgb(0x3f8fd2)),
             border: c(rgb(0xdde3e9)),
             text: c(rgb(0x1b2733)),
             text_muted: c(rgb(0x4d5b69)),
@@ -70,6 +73,7 @@ impl Theme {
             surface_alt: c(rgb(0x222932)),
             hover: c(rgba(0xffffff0b)),
             selected: c(rgba(0x7cc0f229)),
+            accent: c(rgb(0x7cc0f2)),
             border: c(rgb(0x2e3742)),
             text: c(rgb(0xe6ebf0)),
             text_muted: c(rgb(0xa9b5c1)),

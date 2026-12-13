@@ -12,8 +12,8 @@ pub mod settings;
 pub mod prelude {
     pub use crate::branch::{BranchSync, branch_sync};
     pub use crate::fleet::{
-        Attention, Level, RepoKey, ScanStep, attention, fleet_order, last_activity,
-        needs_attention, scan_step,
+        Attention, Concern, Level, RepoKey, ScanStep, attention, concern, concerns, fleet_order,
+        last_activity, needs_attention, scan_step,
     };
     pub use crate::repo::{
         Counts, Operation, Reading, ReadingEffect, ReadingEvent, RepoState, Snapshot, operation,

@@ -4,6 +4,7 @@
 use canopy_core::prelude::*;
 use git_cli::prelude::Timestamp;
 
+use crate::icons::Icon;
 use crate::ui::Tone;
 
 /// The tone for an attention level; no attention at all is `Ok`.
@@ -28,6 +29,43 @@ pub fn operation(op: Operation) -> String {
         Operation::CherryPicking => "cherry-picking".into(),
         Operation::Reverting => "reverting".into(),
         Operation::Bisecting => "bisecting".into(),
+    }
+}
+
+/// The icon for a repository's most important attention (or `Clean`).
+pub fn level_icon(level: Option<Level>) -> Icon {
+    match level {
+        Some(Level::Urgent) => Icon::HalfDone,
+        Some(Level::Work) => Icon::Local,
+        Some(Level::Info) => Icon::Warning,
+        None => Icon::Clean,
+    }
+}
+
+/// The icon for one attention item.
+pub fn attention_icon(a: &Attention) -> Icon {
+    match a {
+        Attention::Operation(Operation::Merging) => Icon::Merge,
+        Attention::Operation(_) | Attention::Conflicts(_) => Icon::HalfDone,
+        Attention::Uncommitted(_) => Icon::FileModified,
+        Attention::Unpushed { .. } | Attention::NeverPushed { .. } => Icon::Unpushed,
+        Attention::Diverged { .. } => Icon::Diverged,
+        Attention::Behind { .. } => Icon::Behind,
+        Attention::UpstreamGone { .. } => Icon::UpstreamGone,
+        Attention::NoRemote => Icon::NoRemote,
+        Attention::Stashes(_) => Icon::Stash,
+        Attention::Detached => Icon::Commit,
+        Attention::PrunableWorktrees(_) => Icon::Worktrees,
+    }
+}
+
+/// A dashboard tile's label, icon and tone.
+pub fn concern(c: Concern) -> (&'static str, Icon, Tone) {
+    match c {
+        Concern::HalfDone => ("Half-done", Icon::HalfDone, Tone::Fail),
+        Concern::OnlyHere => ("Only on this machine", Icon::Local, Tone::Warn),
+        Concern::Behind => ("Behind", Icon::Behind, Tone::Idle),
+        Concern::Stashed => ("Stashed", Icon::Stash, Tone::Idle),
     }
 }
 

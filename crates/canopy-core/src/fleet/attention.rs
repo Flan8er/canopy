@@ -168,3 +168,53 @@ pub fn fleet_order<'a, K: Ord + 'a>(
     });
     ranked.into_iter().map(|(_, key)| key).collect()
 }
+
+/// The dashboard's tiles: what kind of concern a repository has. A repository can have several,
+/// and each tile filters to the repositories that have its concern.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Concern {
+    /// An operation under way, or conflicts.
+    HalfDone,
+    /// Work that exists only on this machine: uncommitted, unpushed, diverged, never pushed, or a
+    /// repository without a remote.
+    OnlyHere,
+    /// Commits on an upstream to pull.
+    Behind,
+    /// Stashed changes.
+    Stashed,
+}
+
+impl Concern {
+    pub const ALL: [Concern; 4] = [
+        Concern::HalfDone,
+        Concern::OnlyHere,
+        Concern::Behind,
+        Concern::Stashed,
+    ];
+}
+
+/// The concerns one attention item raises (none for housekeeping: detached, gone upstreams,
+/// lost worktrees). A diverged branch raises two: its own commits, and commits to pull.
+pub fn concern(a: &Attention) -> &'static [Concern] {
+    match a {
+        Attention::Operation(_) | Attention::Conflicts(_) => &[Concern::HalfDone],
+        Attention::Uncommitted(_)
+        | Attention::Unpushed { .. }
+        | Attention::NeverPushed { .. }
+        | Attention::NoRemote => &[Concern::OnlyHere],
+        Attention::Diverged { .. } => &[Concern::OnlyHere, Concern::Behind],
+        Attention::Behind { .. } => &[Concern::Behind],
+        Attention::Stashes(_) => &[Concern::Stashed],
+        Attention::Detached | Attention::UpstreamGone { .. } | Attention::PrunableWorktrees(_) => {
+            &[]
+        }
+    }
+}
+
+/// Every concern a repository has, each once.
+pub fn concerns(facts: &RepoFacts) -> Vec<Concern> {
+    let mut found: Vec<Concern> = attention(facts).iter().flat_map(concern).copied().collect();
+    found.sort();
+    found.dedup();
+    found
+}

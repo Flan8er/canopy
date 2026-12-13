@@ -15,7 +15,7 @@ checked yet** means it should work but nobody has confirmed it.
 | Run the GPUI app and see its window | Checked | Over VNC (`vnc://localhost:5901`). Rendered in software |
 | Click in the app | Checked | `check.sh` clicks a button and the app sees it |
 | Scroll with the mouse wheel or trackpad | Checked | `check.sh` scrolls a list and it moves |
-| Type into the app | Not checked yet | VNC sends keys to the X server; Canopy's first text field should be tried over VNC |
+| Type into the app | Checked | Typing reaches GPUI over VNC: the dashboard filters as you type, and Escape works |
 | Copy and paste between the Mac and the app | Not checked yet | x11vnc shares the X clipboard; whether macOS Screen Sharing passes it through is untested |
 | UI logic tests without a window | Should work | GPUI's test platform (`#[gpui::test]`) needs no display |
 | The simulation | By design | It creates and destroys throwaway repos in the container. It can't reach your real repos, because they aren't there |

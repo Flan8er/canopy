@@ -1,11 +1,9 @@
-//! The fleet: finding repositories, keeping each one's reading current, and the fleet view.
+//! The fleet: finding repositories, keeping each one's reading current, and the words for what
+//! the model works out about them.
 
-mod detail;
-mod present;
+pub mod present;
 mod scan;
 mod store;
-mod view;
 mod watch;
 
-pub use store::Fleet;
-pub use view::FleetView;
+pub use store::{FetchState, Fleet, RepoEntry};

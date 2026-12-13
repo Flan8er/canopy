@@ -302,3 +302,42 @@ fn a_re_read_keeps_showing_the_previous_snapshot() {
     assert_eq!(reading.snapshot().map(|s| s.read_at), Some(Timestamp(1)));
     assert!(reading.is_busy());
 }
+
+#[test]
+fn concerns_follow_attention() {
+    use crate::fleet::{Concern, concerns};
+    assert!(concerns(&clean()).is_empty());
+    let mut facts = clean();
+    facts.markers.merge = true;
+    facts.status.entries = vec![changed("a", Change::Modified, Change::Unmodified)];
+    facts.stashes = vec![Stash {
+        index: 0,
+        commit: CommitId::new(OID),
+        created: Timestamp(0),
+        message: "x".into(),
+    }];
+    facts.branches[0].upstream.as_mut().unwrap().track = Track::Counts {
+        ahead: 0,
+        behind: 2,
+    };
+    assert_eq!(
+        concerns(&facts),
+        [
+            Concern::HalfDone,
+            Concern::OnlyHere,
+            Concern::Behind,
+            Concern::Stashed
+        ]
+    );
+}
+
+#[test]
+fn a_diverged_branch_is_both_only_here_and_behind() {
+    use crate::fleet::{Concern, concerns};
+    let mut facts = clean();
+    facts.branches[0].upstream.as_mut().unwrap().track = Track::Counts {
+        ahead: 1,
+        behind: 1,
+    };
+    assert_eq!(concerns(&facts), [Concern::OnlyHere, Concern::Behind]);
+}

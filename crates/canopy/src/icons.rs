@@ -1,0 +1,109 @@
+//! Phosphor icons (MIT, `assets/icons/LICENSE`), compiled into the app. Each icon is a variant;
+//! a missing file fails the build, and only the icons named here are shipped.
+
+use std::borrow::Cow;
+
+use gpui::prelude::*;
+use gpui::{AssetSource, Result, SharedString, Svg, px, svg};
+
+macro_rules! icons {
+    ($( $variant:ident = $file:literal ),* $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Icon { $($variant),* }
+
+        impl Icon {
+            pub const ALL: &'static [Icon] = &[$(Icon::$variant),*];
+
+            /// Its asset path, e.g. `icons/git-branch.svg`.
+            pub fn path(self) -> &'static str {
+                match self { $(Icon::$variant => concat!("icons/", $file, ".svg")),* }
+            }
+
+            fn bytes(self) -> &'static [u8] {
+                match self { $(Icon::$variant => include_bytes!(concat!("../assets/icons/", $file, ".svg"))),* }
+            }
+        }
+    };
+}
+
+icons! {
+    Back = "arrow-left",
+    Behind = "arrow-down",
+    Branch = "git-branch",
+    CaretDown = "caret-down",
+    CaretRight = "caret-right",
+    Check = "check",
+    Clean = "check-circle",
+    Close = "x",
+    Commit = "git-commit",
+    Diff = "git-diff",
+    Diverged = "arrows-down-up",
+    Fetch = "cloud-arrow-down",
+    File = "file",
+    FileAdded = "file-plus",
+    FileDeleted = "file-minus",
+    FileModified = "pencil-simple",
+    FileRenamed = "arrows-left-right",
+    FileUntracked = "file-dashed",
+    Filter = "funnel",
+    Folder = "folder",
+    FolderOpen = "folder-open",
+    Grid = "squares-four",
+    HalfDone = "x-circle",
+    History = "clock-counter-clockwise",
+    Local = "hard-drives",
+    Merge = "git-merge",
+    Minus = "minus",
+    NoRemote = "cloud-slash",
+    Plus = "plus",
+    PullRequest = "git-pull-request",
+    Reading = "circle-dashed",
+    Refresh = "arrow-clockwise",
+    Search = "magnifying-glass",
+    Stash = "stack",
+    Terminal = "terminal-window",
+    Time = "clock",
+    Unpushed = "arrow-up",
+    UpstreamGone = "link-break",
+    Warning = "warning",
+    Worktrees = "tree-structure",
+}
+
+/// The app's assets: the icons. (The fonts are loaded separately, in `theme`.)
+pub struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        Ok(Icon::ALL
+            .iter()
+            .find(|i| i.path() == path)
+            .map(|i| Cow::Borrowed(i.bytes())))
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        Ok(Icon::ALL
+            .iter()
+            .map(|i| i.path())
+            .filter(|p| p.starts_with(path))
+            .map(SharedString::from)
+            .collect())
+    }
+}
+
+/// An icon at text size. Its colour follows `text_color`.
+pub fn icon(icon: Icon) -> Svg {
+    svg().path(icon.path()).size(px(16.)).flex_shrink_0()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_icon_loads_and_is_an_svg() {
+        for icon in Icon::ALL {
+            let bytes = Assets.load(icon.path()).unwrap().unwrap();
+            assert!(bytes.starts_with(b"<svg"), "{icon:?}");
+        }
+    }
+}

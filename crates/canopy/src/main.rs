@@ -2,11 +2,16 @@
 //!
 //! `canopy` uses the root folder from its settings (`~/Developer` by default).
 //! `canopy --root <folder>` looks at another folder for this run only (the dev container points
-//! it at sample repositories).
+//! it at sample repositories). `--appearance light|dark` fixes the theme instead of following the
+//! system's (for checking both).
 
 mod clock;
+mod dashboard;
 mod fleet;
+mod icons;
+mod repo_page;
 mod settings_file;
+mod shell;
 mod theme;
 mod ui;
 
@@ -15,7 +20,9 @@ use std::path::PathBuf;
 use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 use gpui_platform::application;
 
-use crate::fleet::{Fleet, FleetView};
+use crate::fleet::Fleet;
+use crate::icons::Assets;
+use crate::shell::{Appearance, Shell};
 use crate::theme::Theme;
 
 fn main() {
@@ -28,8 +35,18 @@ fn main() {
     {
         settings.root = PathBuf::from(root);
     }
+    let appearance = match args
+        .iter()
+        .position(|a| a == "--appearance")
+        .and_then(|i| args.get(i + 1))
+        .map(String::as_str)
+    {
+        Some("light") => Appearance::Light,
+        Some("dark") => Appearance::Dark,
+        _ => Appearance::System,
+    };
 
-    application().run(move |cx: &mut App| {
+    application().with_assets(Assets).run(move |cx: &mut App| {
         theme::load_fonts(cx);
         cx.set_global(Theme::light());
         let fleet = cx.new(|_| Fleet::new(settings));
@@ -46,10 +63,7 @@ fn main() {
                 }),
                 ..Default::default()
             },
-            move |window, cx| {
-                cx.set_global(Theme::for_appearance(window.appearance()));
-                cx.new(|cx| FleetView::new(fleet, cx))
-            },
+            move |window, cx| cx.new(|cx| Shell::new(fleet, appearance, window, cx)),
         );
         cx.spawn(async move |cx| {
             if let Err(e) = window.await {

@@ -5,6 +5,7 @@ use gpui::{
     App, ClickEvent, Div, ElementId, FontWeight, Hsla, SharedString, Stateful, Window, div, px,
 };
 
+use crate::icons::{Icon, icon};
 use crate::theme::{MONO, Theme, theme};
 
 /// What a badge or dot means: one of the state colours.
@@ -43,12 +44,6 @@ pub fn badge(text: impl Into<SharedString>, tone: Tone, cx: &App) -> Div {
         .child(text.into())
 }
 
-/// A state dot.
-pub fn dot(tone: Tone, cx: &App) -> Div {
-    let (_, color) = tone.colors(&theme(cx));
-    div().flex_shrink_0().size(px(8.)).rounded_full().bg(color)
-}
-
 /// A muted label above a group of rows.
 pub fn section_label(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
@@ -58,27 +53,10 @@ pub fn section_label(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
-/// A row that highlights on hover and shows when it's selected.
-pub fn list_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
-    let t = theme(cx);
-    let hover = t.hover;
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .gap_3()
-        .px_4()
-        .min_h(px(44.))
-        .border_b_1()
-        .border_color(t.border)
-        .when(selected, |d| d.bg(t.selected))
-        .when(!selected, |d| d.hover(move |s| s.bg(hover)))
-        .cursor_pointer()
-}
-
-/// A plain button.
-pub fn button(
+/// A button with an icon before its label.
+pub fn icon_button(
     id: impl Into<ElementId>,
+    icon_kind: Icon,
     label: impl Into<SharedString>,
     cx: &App,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -87,6 +65,9 @@ pub fn button(
     let hover = t.hover;
     div()
         .id(id)
+        .flex()
+        .items_center()
+        .gap_1p5()
         .flex_shrink_0()
         .px_3()
         .py(px(5.))
@@ -100,42 +81,84 @@ pub fn button(
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
         .on_click(on_click)
+        .child(icon(icon_kind).text_color(t.text_muted))
         .child(label.into())
 }
 
-/// Two or more options, one chosen.
-pub fn segmented<T: Copy + PartialEq + 'static>(
-    id: &'static str,
-    options: &[(T, SharedString)],
-    chosen: T,
-    cx: &App,
-    on_choose: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
-) -> Div {
+/// A bordered surface.
+pub fn card(cx: &App) -> Div {
     let t = theme(cx);
     div()
         .flex()
+        .flex_col()
         .rounded(px(2.))
         .border_1()
         .border_color(t.border)
-        .overflow_hidden()
-        .children(options.iter().enumerate().map(|(i, (value, label))| {
-            let value = *value;
-            let on_choose = on_choose.clone();
-            let on = value == chosen;
-            div()
-                .id((id, i))
-                .px_3()
-                .py(px(4.))
-                .text_sm()
-                .cursor_pointer()
-                .when(i > 0, |d| d.border_l_1().border_color(t.border))
-                .when(on, |d| {
-                    d.bg(t.selected)
-                        .text_color(t.text)
-                        .font_weight(FontWeight::MEDIUM)
-                })
-                .when(!on, |d| d.bg(t.surface).text_color(t.text_muted))
-                .on_click(move |_, window, cx| on_choose(value, window, cx))
-                .child(label.clone())
-        }))
+        .bg(t.surface)
+}
+
+/// A badge with an icon, in a state colour.
+pub fn icon_badge(icon_kind: Icon, text: impl Into<SharedString>, tone: Tone, cx: &App) -> Div {
+    let (bg, fg) = tone.colors(&theme(cx));
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .flex_shrink_0()
+        .px(px(6.))
+        .py(px(2.))
+        .rounded(px(2.))
+        .bg(bg)
+        .text_color(fg)
+        .text_xs()
+        .font_family(MONO)
+        .whitespace_nowrap()
+        .child(icon(icon_kind).size(px(12.)).text_color(fg))
+        .child(text.into())
+}
+
+/// One tab in a row of tabs, with an optional count.
+pub fn tab(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    count: Option<usize>,
+    active: bool,
+    cx: &App,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let t = theme(cx);
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .px_1()
+        .pb_2()
+        .pt_1()
+        .border_b_2()
+        .text_sm()
+        .cursor_pointer()
+        .when(active, |d| {
+            d.border_color(t.accent)
+                .text_color(t.text)
+                .font_weight(FontWeight::MEDIUM)
+        })
+        .when(!active, |d| {
+            d.border_color(gpui::transparent_black())
+                .text_color(t.text_muted)
+        })
+        .on_click(on_click)
+        .child(label.into())
+        .when_some(count.filter(|n| *n > 0), |d, n| {
+            d.child(
+                div()
+                    .px(px(5.))
+                    .rounded(px(2.))
+                    .bg(t.hover)
+                    .font_family(MONO)
+                    .text_xs()
+                    .text_color(t.text_muted)
+                    .child(n.to_string()),
+            )
+        })
 }

@@ -180,3 +180,5 @@ feature, in each feature's `sim.rs`.
 | 4 | 2026-12-13 | How Canopy reads repos | The git binary, for reads and writes alike, parsed into types. Exact agreement with git, and git is the simulation's oracle. Reads use `--no-optional-locks` |
 | 5 | 2026-12-13 | How git's commands are modelled | A small `git_args!` macro in `git-cli`: argv, preview, schema; no form layer. Not shared with containerize: code is never shared across projects through local crates (see the rules log, entry 8) |
 | 6 | 2026-12-13 | Font | IBM Plex Sans and Mono, bundled (`crates/canopy/assets/fonts`, SIL Open Font License), so the app looks the same on Mac and Linux |
+| 7 | 2026-12-13 | Layout | Dashboard first: summary tiles (half-done, only here, behind, stashes) are the filters over a grid of repository cards; a repository opens as its own page, with a back button and tabs |
+| 8 | 2026-12-13 | Icons | Phosphor (MIT), the set mos_ctp uses; only the icons used, bundled as SVG assets |
