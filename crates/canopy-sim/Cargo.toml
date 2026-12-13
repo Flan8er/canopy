@@ -1,0 +1,18 @@
+[package]
+name = "canopy-sim"
+description = "Canopy's simulation (real git in throwaway folders, seeded), and the sample repositories for development."
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[features]
+# Turns on canopy-core's planted bugs, for `every_planted_bug_is_caught`.
+plants = ["canopy-core/plants"]
+
+[dependencies]
+canopy-core = { path = "../canopy-core" }
+git-cli = { path = "../git-cli" }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"

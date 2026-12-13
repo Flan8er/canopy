@@ -1,0 +1,15 @@
+[package]
+name = "canopy"
+description = "Every git repository under one folder, and what needs attention in each."
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+canopy-core = { path = "../canopy-core" }
+git-cli = { path = "../git-cli" }
+gpui.workspace = true
+gpui_platform.workspace = true
+notify = "8"
+dirs = "6"
+serde_json = "1"

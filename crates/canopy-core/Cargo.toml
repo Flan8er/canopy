@@ -1,0 +1,17 @@
+[package]
+name = "canopy-core"
+description = "Canopy's model: repository states, attention, settings and state machines. No UI, no I/O."
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[features]
+# Planted bugs, for the simulation to prove it catches them (src/plants.rs). Never in a real build.
+plants = []
+
+[dependencies]
+git-cli = { path = "../git-cli" }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"

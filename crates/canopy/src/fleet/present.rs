@@ -1,0 +1,210 @@
+//! Words for what the model works out (RULES.md REPO-4): badges for rows, sentences for the
+//! detail panel, ages. Presentation only; every fact comes from `canopy_core`.
+
+use canopy_core::prelude::*;
+use git_cli::prelude::Timestamp;
+
+use crate::ui::Tone;
+
+/// The tone for an attention level; no attention at all is `Ok`.
+pub fn tone(level: Option<Level>) -> Tone {
+    match level {
+        Some(Level::Urgent) => Tone::Fail,
+        Some(Level::Work) => Tone::Warn,
+        Some(Level::Info) => Tone::Idle,
+        None => Tone::Ok,
+    }
+}
+
+fn plural(n: u32, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+pub fn operation(op: Operation) -> String {
+    match op {
+        Operation::Merging => "merging".into(),
+        Operation::Rebasing { step, total } if total > 0 => format!("rebasing {step}/{total}"),
+        Operation::Rebasing { .. } => "rebasing".into(),
+        Operation::CherryPicking => "cherry-picking".into(),
+        Operation::Reverting => "reverting".into(),
+        Operation::Bisecting => "bisecting".into(),
+    }
+}
+
+/// A short badge for a fleet row.
+pub fn badge(a: &Attention) -> String {
+    match a {
+        Attention::Operation(op) => operation(*op),
+        Attention::Conflicts(n) => plural(*n, "conflict", "conflicts"),
+        Attention::Uncommitted(n) => format!("{n} changed"),
+        Attention::Unpushed { branch, commits } => format!("{branch} ↑{commits}"),
+        Attention::Diverged {
+            branch,
+            ahead,
+            behind,
+        } => format!("{branch} ↑{ahead} ↓{behind}"),
+        Attention::Behind { branch, commits } => format!("{branch} ↓{commits}"),
+        Attention::NeverPushed { branch } => format!("{branch} not pushed"),
+        Attention::UpstreamGone { branch } => format!("{branch} upstream gone"),
+        Attention::NoRemote => "no remote".into(),
+        Attention::Stashes(n) => plural(*n, "stash", "stashes"),
+        Attention::Detached => "detached".into(),
+        Attention::PrunableWorktrees(n) => plural(*n, "lost worktree", "lost worktrees"),
+    }
+}
+
+/// A sentence for the detail panel.
+pub fn sentence(a: &Attention) -> String {
+    match a {
+        Attention::Operation(Operation::Rebasing { step, total }) if *total > 0 => {
+            format!("A rebase is stopped at step {step} of {total}.")
+        }
+        Attention::Operation(Operation::Rebasing { .. }) => "A rebase is under way.".into(),
+        Attention::Operation(Operation::Merging) => "A merge is waiting to be finished.".into(),
+        Attention::Operation(Operation::CherryPicking) => {
+            "A cherry-pick is waiting to be finished.".into()
+        }
+        Attention::Operation(Operation::Reverting) => "A revert is waiting to be finished.".into(),
+        Attention::Operation(Operation::Bisecting) => "A bisect is under way.".into(),
+        Attention::Conflicts(n) => format!("{} with conflicts.", plural(*n, "file", "files")),
+        Attention::Uncommitted(n) => {
+            format!("{} with uncommitted changes.", plural(*n, "file", "files"))
+        }
+        Attention::Unpushed { branch, commits } => format!(
+            "{branch} has {} to push.",
+            plural(*commits, "commit", "commits")
+        ),
+        Attention::Diverged {
+            branch,
+            ahead,
+            behind,
+        } => format!("{branch} and its upstream have diverged: {ahead} to push, {behind} to pull."),
+        Attention::Behind { branch, commits } => format!(
+            "{branch} has {} to pull.",
+            plural(*commits, "commit", "commits")
+        ),
+        Attention::NeverPushed { branch } => format!("{branch} has never been pushed."),
+        Attention::UpstreamGone { branch } => format!("{branch}'s upstream was deleted."),
+        Attention::NoRemote => "No remote: everything here exists only on this machine.".into(),
+        Attention::Stashes(n) => format!("{} saved.", plural(*n, "stash", "stashes")),
+        Attention::Detached => "HEAD isn't on a branch.".into(),
+        Attention::PrunableWorktrees(n) => format!(
+            "{} whose folders are gone.",
+            plural(*n, "worktree", "worktrees")
+        ),
+    }
+}
+
+/// A branch's sync, for its row in the detail panel.
+pub fn sync(sync: BranchSync) -> (String, Tone) {
+    match sync {
+        BranchSync::UpToDate => ("up to date".into(), Tone::Ok),
+        BranchSync::Ahead(n) => (format!("↑{n}"), Tone::Warn),
+        BranchSync::Behind(n) => (format!("↓{n}"), Tone::Idle),
+        BranchSync::Diverged { ahead, behind } => (format!("↑{ahead} ↓{behind}"), Tone::Warn),
+        BranchSync::NoUpstream => ("not pushed".into(), Tone::Idle),
+        BranchSync::UpstreamGone => ("upstream gone".into(), Tone::Idle),
+    }
+}
+
+/// A repository's state, in a few words.
+pub fn state(state: RepoState) -> String {
+    let changes = |c: Counts| {
+        let mut parts = Vec::new();
+        if c.staged > 0 {
+            parts.push(format!("{} staged", c.staged));
+        }
+        if c.unstaged > 0 {
+            parts.push(format!("{} unstaged", c.unstaged));
+        }
+        if c.untracked > 0 {
+            parts.push(format!("{} untracked", c.untracked));
+        }
+        if c.conflicted > 0 {
+            parts.push(plural(c.conflicted, "conflict", "conflicts"));
+        }
+        parts.join(", ")
+    };
+    match state {
+        RepoState::Clean => "Clean".into(),
+        RepoState::Changed(c) | RepoState::Conflicted(c) => changes(c),
+        RepoState::InOperation {
+            operation: op,
+            counts,
+        } if counts.is_empty() => capitalized(&operation(op)),
+        RepoState::InOperation {
+            operation: op,
+            counts,
+        } => format!("{}, {}", capitalized(&operation(op)), changes(counts)),
+    }
+}
+
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+/// How long ago, briefly: `now`, `5m`, `3h`, `2d`, `6w`, `8mo`, `2y`.
+pub fn age(then: Timestamp, now: Timestamp) -> String {
+    let s = then.seconds_until(now).max(0);
+    match s {
+        0..60 => "now".into(),
+        60..3_600 => format!("{}m", s / 60),
+        3_600..86_400 => format!("{}h", s / 3_600),
+        86_400..1_209_600 => format!("{}d", s / 86_400),
+        1_209_600..5_184_000 => format!("{}w", s / 604_800),
+        5_184_000..31_536_000 => format!("{}mo", s / 2_592_000),
+        _ => format!("{}y", s / 31_536_000),
+    }
+}
+
+/// How long ago, as a phrase: `just now`, `5m ago`.
+pub fn ago(then: Timestamp, now: Timestamp) -> String {
+    match age(then, now).as_str() {
+        "now" => "just now".into(),
+        short => format!("{short} ago"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ages() {
+        let t = |s| age(Timestamp(0), Timestamp(s));
+        assert_eq!(t(5), "now");
+        assert_eq!(t(300), "5m");
+        assert_eq!(t(3 * 3_600), "3h");
+        assert_eq!(t(2 * 86_400), "2d");
+        assert_eq!(t(21 * 86_400), "3w");
+        assert_eq!(t(240 * 86_400), "8mo");
+        assert_eq!(t(800 * 86_400), "2y");
+        assert_eq!(ago(Timestamp(0), Timestamp(5)), "just now");
+        assert_eq!(ago(Timestamp(0), Timestamp(300)), "5m ago");
+    }
+
+    #[test]
+    fn every_attention_has_words() {
+        for a in [
+            Attention::NoRemote,
+            Attention::Detached,
+            Attention::Stashes(2),
+            Attention::Operation(Operation::Rebasing { step: 2, total: 5 }),
+        ] {
+            assert!(!badge(&a).is_empty());
+            assert!(sentence(&a).ends_with('.'));
+        }
+        assert_eq!(state(RepoState::Clean), "Clean");
+        assert_eq!(
+            badge(&Attention::Operation(Operation::Rebasing {
+                step: 2,
+                total: 5
+            })),
+            "rebasing 2/5"
+        );
+    }
+}
