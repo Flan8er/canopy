@@ -3,6 +3,7 @@ name = "canopy-core"
 description = "Canopy's model: repository states, attention, settings and state machines. No UI, no I/O."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish = false
 
 [features]

@@ -15,15 +15,18 @@ pub enum Plant {
     GoneLooksUpToDate,
     /// The Changes tab lists a file changed on both sides only as staged.
     BothSidesListedOnce,
+    /// Pull (fast-forward only) is offered on a diverged branch, where it can't work.
+    PullOfferedWhenDiverged,
 }
 
 impl Plant {
-    pub const ALL: [Plant; 5] = [
+    pub const ALL: [Plant; 6] = [
         Plant::UntrackedNotCounted,
         Plant::AheadBehindSwapped,
         Plant::BisectIgnored,
         Plant::GoneLooksUpToDate,
         Plant::BothSidesListedOnce,
+        Plant::PullOfferedWhenDiverged,
     ];
 }
 

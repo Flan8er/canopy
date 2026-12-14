@@ -145,6 +145,15 @@ pub fn sync(sync: BranchSync) -> (String, Tone) {
     }
 }
 
+/// The colour for a repository's working-tree state (its attention has its own: `tone`).
+pub fn state_tone(state: RepoState) -> Tone {
+    match state {
+        RepoState::Clean => Tone::Ok,
+        RepoState::Changed(_) => Tone::Warn,
+        RepoState::Conflicted(_) | RepoState::InOperation { .. } => Tone::Fail,
+    }
+}
+
 /// A repository's state, in a few words.
 pub fn state(state: RepoState) -> String {
     let changes = |c: Counts| {
@@ -204,6 +213,56 @@ pub fn ago(then: Timestamp, now: Timestamp) -> String {
     match age(then, now).as_str() {
         "now" => "just now".into(),
         short => format!("{short} ago"),
+    }
+}
+
+/// What an offer says when it's done.
+pub fn offer_done(offer: &Offer) -> String {
+    match offer {
+        Offer::Continue(op) => format!(
+            "Finished the {}",
+            operation(*op).trim_end_matches(|c: char| c.is_ascii_digit() || c == '/' || c == ' ')
+        ),
+        Offer::Abort(op) => format!(
+            "Stopped the {}",
+            operation(*op).trim_end_matches(|c: char| c.is_ascii_digit() || c == '/' || c == ' ')
+        ),
+        Offer::ApplyStash { index } => format!("Applied stash@{{{index}}}"),
+        Offer::PopStash { index } => format!("Applied and removed stash@{{{index}}}"),
+        Offer::DropStash { message, .. } => format!("Dropped \"{message}\""),
+        Offer::Switch { branch } => format!("On {branch}"),
+        Offer::Merge { branch } => format!("Merged {branch}"),
+        Offer::DeleteBranch { branch, .. } => format!("Deleted {branch}"),
+        Offer::Push { branch, remote, .. } => format!("Pushed {branch} to {remote}"),
+        Offer::Pull => "Pulled".into(),
+        Offer::Revert { commit } => format!("Reverted {}", commit.short()),
+        Offer::CherryPick { commit } => format!("Cherry-picked {}", commit.short()),
+        Offer::CheckOut { commit } => format!("Checked out {}", commit.short()),
+        Offer::RemoveWorktree { path } => format!("Removed {}", path.display()),
+        Offer::PruneWorktrees => "Forgot lost worktrees".into(),
+    }
+}
+
+/// The question a destructive offer asks before it runs: a title and an explanation. The second
+/// time, for a protected branch, it says why it's asking again.
+pub fn offer_confirmation(offer: &Offer, confirmed_once: bool) -> (String, String) {
+    match offer {
+        Offer::DeleteBranch { branch, protected: true, .. } if !confirmed_once => {
+            (format!("{branch} is protected"), "It's on the protected branches list in Settings. Delete it anyway?".into())
+        }
+        Offer::DeleteBranch { branch, .. } => (
+            format!("Delete {branch}?"),
+            "Git refuses if it has commits no other branch has. Its commits stay in the repository, and Undo brings it back until you leave this repository.".into(),
+        ),
+        Offer::DropStash { message, .. } => (
+            "Drop this stash?".into(),
+            format!("\"{message}\" leaves the list. Undo brings it back until you leave this repository."),
+        ),
+        Offer::RemoveWorktree { path } => (
+            "Remove this worktree?".into(),
+            format!("Its folder, {}, is deleted. Git refuses if it has changes. This can't be undone.", path.display()),
+        ),
+        other => (format!("{}?", other.label()), String::new()),
     }
 }
 

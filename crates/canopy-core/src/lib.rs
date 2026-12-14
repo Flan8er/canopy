@@ -4,6 +4,7 @@
 
 pub mod branch;
 pub mod fleet;
+pub mod offers;
 pub mod plants;
 pub mod repo;
 pub mod settings;
@@ -14,6 +15,9 @@ pub mod prelude {
     pub use crate::fleet::{
         Attention, Concern, Level, RepoKey, ScanStep, attention, concern, concerns, fleet_order,
         last_activity, needs_attention, scan_step,
+    };
+    pub use crate::offers::{
+        Offer, Step, branch_offers, commit_offers, operation_offers, stash_offers, worktree_offers,
     };
     pub use crate::repo::{
         ChangedFile, Changes, Counts, Operation, Reading, ReadingEffect, ReadingEvent, RepoState,

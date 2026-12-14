@@ -3,6 +3,7 @@ name = "window-check"
 description = "Opens one GPUI window, to check that the dev container can show it over VNC."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish = false
 
 [dependencies]

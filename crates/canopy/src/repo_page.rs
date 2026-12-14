@@ -4,13 +4,14 @@
 use canopy_core::prelude::*;
 use git_cli::prelude::RepoFacts;
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Context, FontWeight, SharedString, Window, div, px};
+use gpui::{AnyElement, App, Context, FontWeight, SharedString, WeakEntity, Window, div, px};
 
 use crate::clock;
 use crate::fleet::FetchState;
 use crate::fleet::present;
 use crate::icons::{Icon, icon};
 use crate::input::{InputEvent, TextInput};
+use crate::repo_work::offer_buttons;
 use crate::shell::{RepoTab, Shell};
 use crate::theme::{MONO, theme};
 use crate::ui::{Tone, badge, card, icon_badge, icon_button, section_label, switch, tab};
@@ -35,7 +36,8 @@ impl Shell {
             .and_then(|e| e.reading.snapshot().cloned());
         let work_body = match (current, &reading) {
             (RepoTab::Changes, Some(s)) => Some(self.render_changes(&s.facts, s.read_at, cx)),
-            (RepoTab::History, Some(s)) => Some(self.render_history(s.read_at, cx)),
+            (RepoTab::History, Some(s)) => Some(self.render_history(&s.facts, s.read_at, cx)),
+            (RepoTab::Stashes, Some(s)) => Some(self.render_stashes(&s.facts, s.read_at, cx)),
             _ => None,
         };
         let fleet = self.fleet.read(cx);
@@ -57,6 +59,15 @@ impl Shell {
         let (refresh_fleet, fetch_fleet) = (self.fleet.clone(), self.fleet.clone());
         let (refresh_key, fetch_key) = (key.clone(), key.clone());
         let fetching = entry.fetch == FetchState::Running;
+        // Pull, Push or Publish for the current branch, right in the header.
+        let head_offers: Vec<Offer> = facts
+            .and_then(|f| {
+                f.branches
+                    .iter()
+                    .find(|b| b.is_head)
+                    .map(|b| branch_offers(&fleet.settings, key, f, b))
+            })
+            .unwrap_or_default();
 
         let header = div()
             .flex()
@@ -112,11 +123,28 @@ impl Shell {
                 d.child(icon_badge(Icon::Branch, branch, Tone::Idle, cx))
                     .child(badge(
                         present::state(repo_state(f)),
-                        present::tone(found.first().map(Attention::level)),
+                        present::state_tone(repo_state(f)),
                         cx,
                     ))
             })
             .child(div().flex_1())
+            .children(head_offers.into_iter().map(|offer| {
+                let this = this.clone();
+                let icon_kind = match offer {
+                    Offer::Pull => Icon::Behind,
+                    _ => Icon::Unpushed,
+                };
+                icon_button(
+                    SharedString::from(format!("head-{}", offer.label())),
+                    icon_kind,
+                    offer.label(),
+                    cx,
+                    move |_, _, cx| {
+                        let offer = offer.clone();
+                        this.update(cx, |s, cx| s.run_offer(offer, cx)).ok();
+                    },
+                )
+            }))
             .child(icon_button(
                 "refresh",
                 Icon::Refresh,
@@ -200,6 +228,12 @@ impl Shell {
                         .child(icon(present::attention_icon(a)).text_color(t.fail))
                         .child(present::sentence(a))
                 }))
+                .child(div().flex().gap_2().pt_1().children(offer_buttons(
+                    operation_offers(facts),
+                    &this,
+                    "operation",
+                    cx,
+                )))
         });
 
         let body = match current {
@@ -207,15 +241,18 @@ impl Shell {
                 let own = self.repo_settings_panel(this.clone(), &fleet.settings, key, cx);
                 overview(facts, &found, own, cx)
             }
-            RepoTab::Changes | RepoTab::History => {
+            RepoTab::Changes | RepoTab::History | RepoTab::Stashes => {
                 work_body.unwrap_or_else(|| div().into_any_element())
             }
-            RepoTab::Branches => branches(facts, cx),
-            RepoTab::Stashes => stashes(facts, cx),
-            RepoTab::Worktrees => worktrees(facts, cx),
+            RepoTab::Branches => self.branches(&this, &fleet.settings, key, facts, cx),
+            RepoTab::Worktrees => worktrees(&this, facts, cx),
         };
-        // Changes fills the space and scrolls inside its panes; the rest scroll as one page.
-        let fills = current == RepoTab::Changes;
+        // The two-pane tabs fill the space and scroll inside their panes; the rest scroll as one page.
+        let fills = matches!(
+            current,
+            RepoTab::Changes | RepoTab::History | RepoTab::Stashes
+        );
+        let notice = self.render_notice(&this, cx);
         let fetch_error = match &entry.fetch {
             FetchState::Failed(reason) => Some(
                 div()
@@ -242,9 +279,10 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap_4()
+                    .children(notice)
                     .children(fetch_error)
                     .children(banner)
-                    .child(body),
+                    .child(div().flex_1().min_h_0().child(body)),
             )
             .into_any_element()
     }
@@ -308,7 +346,7 @@ fn overview(facts: &RepoFacts, found: &[Attention], own: AnyElement, cx: &App) -
                     .gap_2()
                     .text_sm()
                     .text_color(t.ok)
-                    .child(icon(Icon::Clean))
+                    .child(icon(Icon::Clean).text_color(t.ok))
                     .child("Nothing needs attention."),
             )
         });
@@ -405,144 +443,147 @@ fn rows(items: Vec<AnyElement>, empty: &'static str, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn branches(facts: &RepoFacts, cx: &App) -> AnyElement {
-    let t = theme(cx);
-    let now = clock::now();
-    let items = facts
-        .branches
-        .iter()
-        .map(|b| {
-            let sync = branch_sync(b);
-            let (text, tone) = present::sync(sync);
-            let sync_icon = match sync {
-                BranchSync::UpToDate => Icon::Check,
-                BranchSync::Ahead(_) | BranchSync::NoUpstream => Icon::Unpushed,
-                BranchSync::Behind(_) => Icon::Behind,
-                BranchSync::Diverged { .. } => Icon::Diverged,
-                BranchSync::UpstreamGone => Icon::UpstreamGone,
-            };
+impl Shell {
+    /// Every local branch with what can be done to it, and a field to make a new one.
+    fn branches(
+        &self,
+        this: &WeakEntity<Shell>,
+        settings: &Settings,
+        key: &RepoKey,
+        facts: &RepoFacts,
+        cx: &App,
+    ) -> AnyElement {
+        let t = theme(cx);
+        let now = clock::now();
+        let create = {
+            let this = this.clone();
+            icon_button(
+                "create-branch",
+                Icon::Plus,
+                "Create and switch",
+                cx,
+                move |_, _, cx| {
+                    this.update(cx, |s, cx| s.create_branch(cx)).ok();
+                },
+            )
+        };
+        let new_branch = self.repo_work.as_ref().map(|w| {
             div()
                 .flex()
                 .items_center()
-                .gap_3()
-                .child(icon(Icon::Branch).text_color(if b.is_head {
-                    t.accent
-                } else {
-                    t.text_faint
-                }))
+                .gap_2()
                 .child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .min_w_0()
-                        .flex_1()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .font_family(MONO)
-                                        .text_sm()
-                                        .when(b.is_head, |d| d.font_weight(FontWeight::MEDIUM))
-                                        .child(b.name.to_string()),
-                                )
-                                .when(b.is_head, |d| d.child(badge("HEAD", Tone::Idle, cx)))
-                                .when_some(b.upstream.as_ref(), |d, u| {
-                                    d.child(
+                        .text_sm()
+                        .text_color(t.text_muted)
+                        .child("New branch from here"),
+                )
+                .child(div().w(px(260.)).child(w.new_branch.clone()))
+                .child(create)
+        });
+        let items = facts
+            .branches
+            .iter()
+            .map(|b| {
+                let sync = branch_sync(b);
+                let (text, tone) = present::sync(sync);
+                let sync_icon = match sync {
+                    BranchSync::UpToDate => Icon::Check,
+                    BranchSync::Ahead(_) | BranchSync::NoUpstream => Icon::Unpushed,
+                    BranchSync::Behind(_) => Icon::Behind,
+                    BranchSync::Diverged { .. } => Icon::Diverged,
+                    BranchSync::UpstreamGone => Icon::UpstreamGone,
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(icon(Icon::Branch).text_color(if b.is_head {
+                        t.accent
+                    } else {
+                        t.text_faint
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
                                         div()
                                             .font_family(MONO)
-                                            .text_xs()
-                                            .text_color(t.text_faint)
-                                            .child(
-                                                u.name
-                                                    .as_str()
-                                                    .trim_start_matches("refs/remotes/")
-                                                    .to_owned(),
-                                            ),
+                                            .text_sm()
+                                            .when(b.is_head, |d| d.font_weight(FontWeight::MEDIUM))
+                                            .child(b.name.to_string()),
                                     )
-                                }),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(t.text_faint)
-                                .truncate()
-                                .child(b.subject.clone()),
-                        ),
-                )
-                .child(icon_badge(sync_icon, text, tone, cx))
-                .child(
-                    div()
-                        .w(px(40.))
-                        .flex()
-                        .justify_end()
-                        .font_family(MONO)
-                        .text_xs()
-                        .text_color(t.text_faint)
-                        .child(present::age(b.committed, now)),
-                )
-                .into_any_element()
-        })
-        .collect();
-    rows(items, "No branches yet.", cx)
+                                    .when(b.is_head, |d| d.child(badge("HEAD", Tone::Ok, cx)))
+                                    .when_some(b.upstream.as_ref(), |d, u| {
+                                        d.child(
+                                            div()
+                                                .font_family(MONO)
+                                                .text_xs()
+                                                .text_color(t.text_faint)
+                                                .child(
+                                                    u.name
+                                                        .as_str()
+                                                        .trim_start_matches("refs/remotes/")
+                                                        .to_owned(),
+                                                ),
+                                        )
+                                    }),
+                            )
+                            .child(div().text_xs().text_color(t.text_faint).truncate().child(
+                                format!("{} · {}", b.subject, present::ago(b.committed, now)),
+                            )),
+                    )
+                    .child(icon_badge(sync_icon, text, tone, cx))
+                    .child(div().flex().gap_1().children(offer_buttons(
+                        branch_offers(settings, key, facts, b),
+                        this,
+                        &format!("branch-{}", b.name),
+                        cx,
+                    )))
+                    .into_any_element()
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .children(new_branch)
+            .child(rows(items, "No branches yet.", cx))
+            .into_any_element()
+    }
 }
 
-fn stashes(facts: &RepoFacts, cx: &App) -> AnyElement {
-    let t = theme(cx);
-    let now = clock::now();
-    let items = facts
-        .stashes
-        .iter()
-        .map(|s| {
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(icon(Icon::Stash).text_color(t.text_faint))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_sm()
-                        .child(s.message.clone()),
-                )
-                .child(
-                    div()
-                        .font_family(MONO)
-                        .text_xs()
-                        .text_color(t.text_faint)
-                        .child(format!("stash@{{{}}}", s.index)),
-                )
-                .child(
-                    div()
-                        .w(px(40.))
-                        .flex()
-                        .justify_end()
-                        .font_family(MONO)
-                        .text_xs()
-                        .text_color(t.text_faint)
-                        .child(present::age(s.created, now)),
-                )
-                .into_any_element()
-        })
-        .collect();
-    rows(items, "No stashes.", cx)
-}
-
-fn worktrees(facts: &RepoFacts, cx: &App) -> AnyElement {
+/// The repository's other worktrees, with what can be done to each.
+fn worktrees(this: &WeakEntity<Shell>, facts: &RepoFacts, cx: &App) -> AnyElement {
     let t = theme(cx);
     let items = facts
         .worktrees
         .iter()
         .skip(1)
-        .map(|w| {
+        .enumerate()
+        .map(|(i, w)| {
             let branch: SharedString = w
                 .branch
                 .as_ref()
                 .map_or("detached".into(), |b| b.to_string().into());
+            let path = w.path.clone();
+            let reveal = (w.prunable.is_none()).then(|| {
+                icon_button(
+                    SharedString::from(format!("reveal-{i}")),
+                    Icon::FolderOpen,
+                    "Show in folder",
+                    cx,
+                    move |_, _, cx| cx.reveal_path(&path),
+                )
+            });
             div()
                 .flex()
                 .items_center()
@@ -570,6 +611,13 @@ fn worktrees(facts: &RepoFacts, cx: &App) -> AnyElement {
                 .when(w.prunable.is_some(), |d| {
                     d.child(icon_badge(Icon::Warning, "folder gone", Tone::Warn, cx))
                 })
+                .children(reveal)
+                .child(div().flex().gap_1().children(offer_buttons(
+                    worktree_offers(facts, w),
+                    this,
+                    &format!("worktree-{i}"),
+                    cx,
+                )))
                 .into_any_element()
         })
         .collect();

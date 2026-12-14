@@ -1,7 +1,8 @@
 //! Every command, one file each, with its output type and parser beside it.
 
+mod actions;
 mod branches;
-mod diff;
+pub(crate) mod diff;
 mod fetch;
 mod log;
 mod remotes;
@@ -11,6 +12,7 @@ mod status;
 mod top_level;
 mod worktrees;
 
+pub use actions::*;
 pub use branches::{BranchList, BranchRef, Track, Upstream};
 pub use diff::{Diff, DiffLine, FileDiff, Hunk, LineKind};
 pub use fetch::Fetch;

@@ -3,6 +3,7 @@ name = "canopy"
 description = "Every git repository under one folder, and what needs attention in each."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish = false
 
 [dependencies]

@@ -100,6 +100,48 @@ pub fn icon(icon: Icon) -> Svg {
 mod tests {
     use super::*;
 
+    /// An icon doesn't take its parent's text colour (GPUI draws it with its own), so one left
+    /// without `.text_color(…)` is invisible. Every `icon(…)` in the app sets one in the same
+    /// expression (within the next couple of lines).
+    #[test]
+    fn every_icon_is_given_a_colour() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut offenders = Vec::new();
+        for entry in std::fs::read_dir(&dir)
+            .unwrap()
+            .chain(std::fs::read_dir(dir.join("fleet")).unwrap())
+        {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "rs") || path.ends_with("icons.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            for (i, line) in lines.iter().enumerate() {
+                if line.contains("icon(Icon::")
+                    || line.contains("icon(present::")
+                    || line.contains("icon(icon_kind)")
+                    || line.contains("icon(change_icon)")
+                {
+                    let window = lines[i..(i + 3).min(lines.len())].join(" ");
+                    if !window.contains("text_color") {
+                        offenders.push(format!(
+                            "{}:{}: {}",
+                            path.file_name().unwrap().to_string_lossy(),
+                            i + 1,
+                            line.trim()
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "icons without a colour (invisible):\n{}",
+            offenders.join("\n")
+        );
+    }
+
     #[test]
     fn every_icon_loads_and_is_an_svg() {
         for icon in Icon::ALL {

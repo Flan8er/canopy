@@ -74,10 +74,13 @@ pub enum ActionKind {
     CanopyUnstage,
     /// Canopy commits what's staged, with a message on stdin.
     CanopyCommit,
+    /// One of the things Canopy offers right now (on stashes, branches, commits, worktrees or the
+    /// operation under way), run as the app runs it, and sometimes undone.
+    CanopyOffer,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 32] = [
+    pub const ALL: [ActionKind; 33] = [
         ActionKind::Edit,
         ActionKind::AddFile,
         ActionKind::DeleteFile,
@@ -110,6 +113,7 @@ impl ActionKind {
         ActionKind::CanopyStageHunk,
         ActionKind::CanopyUnstage,
         ActionKind::CanopyCommit,
+        ActionKind::CanopyOffer,
     ];
 
     /// How often it's picked, relative to the others.
@@ -147,6 +151,7 @@ impl ActionKind {
             | ActionKind::CanopyStageHunk
             | ActionKind::CanopyUnstage
             | ActionKind::CanopyCommit => 4,
+            ActionKind::CanopyOffer => 8,
         }
     }
 }
@@ -372,10 +377,14 @@ pub fn apply(world: &mut World, action: &Action) -> Outcome {
             ))
         }
         ActionKind::StashPop => {
-            if world
+            if h.busy {
+                return Outcome::Skipped;
+            }
+            // With no stash to pop, it makes one from the changes there are.
+            let no_stash = world
                 .sh(&h.path, &["rev-parse", "--verify", "--quiet", "refs/stash"])
-                .is_err()
-                || h.busy
+                .is_err();
+            if no_stash && (!h.dirty || world.sh(&h.path, &["stash", "push", "-q", "-u"]).is_err())
             {
                 return Outcome::Skipped;
             }
@@ -495,10 +504,17 @@ pub fn apply(world: &mut World, action: &Action) -> Outcome {
             }
         }
         ActionKind::FinishedFeature => {
+            // A scenario action makes its own starting point: pending work is committed first.
+            if h.dirty && !h.busy {
+                world.clock += 60;
+                let _ = world.sh(&h.path, &["add", "-A"]);
+                let _ = world.sh(&h.path, &["commit", "-q", "-m", "Pending work"]);
+            }
+            let dirty = !world.ok(&h.path, &["status", "--porcelain"]).is_empty();
             let (Some(base), false, false, Some(elsewhere)) = (
                 h.branch.clone(),
                 h.busy,
-                h.dirty,
+                dirty,
                 world.repos[index].elsewhere.clone(),
             ) else {
                 return Outcome::Skipped;
@@ -609,6 +625,7 @@ pub fn apply(world: &mut World, action: &Action) -> Outcome {
                 Some("Committed by Canopy\n\nIn the simulation.\n"),
             )
         }
+        ActionKind::CanopyOffer => canopy_offer(world, index, &h.path, u1, u2),
         ActionKind::RemoveRemote => {
             if world.repos[index].origin.is_none() || u3 > 0.5 {
                 return Outcome::Skipped;
@@ -708,4 +725,100 @@ fn canopy(
         Ok(_) => Outcome::Done(index),
         Err(e) => Outcome::Failed(index, format!("{command}: {}", e.reason())),
     }
+}
+
+/// Picks one of Canopy's offers and runs it as the app does. An offer git may not refuse must
+/// work; aborting must end the operation; an undo must put back what was removed.
+fn canopy_offer(
+    world: &mut World,
+    index: usize,
+    repo: &Path,
+    pick_offer: f64,
+    undo: f64,
+) -> Outcome {
+    use canopy_core::prelude::*;
+    let git = world.git();
+    let facts = match read_repo(&git, repo) {
+        Ok(facts) => facts,
+        Err(e) => return Outcome::Failed(index, format!("reading: {e}")),
+    };
+    let (settings, key) = (Settings::default(), RepoKey::new("sim"));
+    let log = git
+        .read(
+            repo,
+            Log {
+                max_count: Some(10),
+                ..Default::default()
+            },
+        )
+        .unwrap_or_default();
+    let mut offers = operation_offers(&facts);
+    for stash in &facts.stashes {
+        offers.extend(stash_offers(&facts, stash));
+    }
+    for branch in &facts.branches {
+        offers.extend(branch_offers(&settings, &key, &facts, branch));
+    }
+    for commit in &log {
+        offers.extend(commit_offers(&facts, commit));
+    }
+    for worktree in &facts.worktrees {
+        offers.extend(worktree_offers(&facts, worktree));
+    }
+    let Some(offer) = pick(&offers, pick_offer).cloned() else {
+        return Outcome::Skipped;
+    };
+
+    world.clock += 60;
+    for step in offer.steps() {
+        if let Err(e) = world
+            .git()
+            .run_with_input(repo, &step.command, step.input.as_deref())
+        {
+            return if offer.may_refuse(&facts) {
+                Outcome::Refused(index)
+            } else {
+                Outcome::Failed(
+                    index,
+                    format!(
+                        "offered {offer:?}, git refused `{}`: {}",
+                        step.command,
+                        e.reason()
+                    ),
+                )
+            };
+        }
+    }
+    if let Offer::Abort(_) = offer {
+        let after = read_repo(&git, repo).map(|f| operation(&f.markers));
+        if !matches!(after, Ok(None)) {
+            return Outcome::Failed(index, format!("{offer:?} left {after:?} under way"));
+        }
+    }
+    if let (Some(steps), true) = (offer.undo(), undo < 0.5) {
+        for step in steps {
+            if let Err(e) = world
+                .git()
+                .run_with_input(repo, &step.command, step.input.as_deref())
+            {
+                return Outcome::Failed(index, format!("undoing {offer:?}: {}", e.reason()));
+            }
+        }
+        let after = match read_repo(&git, repo) {
+            Ok(facts) => facts,
+            Err(e) => return Outcome::Failed(index, format!("reading after undo: {e}")),
+        };
+        let restored = match &offer {
+            Offer::DropStash { commit, .. } => after.stashes.iter().any(|s| &s.commit == commit),
+            Offer::DeleteBranch { branch, commit, .. } => after
+                .branches
+                .iter()
+                .any(|b| &b.name == branch && &b.commit == commit),
+            _ => true,
+        };
+        if !restored {
+            return Outcome::Failed(index, format!("undoing {offer:?} didn't put it back"));
+        }
+    }
+    Outcome::Done(index)
 }

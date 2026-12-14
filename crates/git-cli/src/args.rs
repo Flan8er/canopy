@@ -66,6 +66,12 @@ macro_rules! display_arg {
 }
 display_arg!(u8, u16, u32, u64, usize, i32, i64);
 
+impl ArgValue for std::path::PathBuf {
+    fn to_arg(&self) -> String {
+        self.display().to_string()
+    }
+}
+
 /// A field behind a flag. `bool` is a switch, `Option` renders when set, `Vec` repeats.
 pub trait Flag {
     const KIND: OptionKind;

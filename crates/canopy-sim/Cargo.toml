@@ -3,6 +3,7 @@ name = "canopy-sim"
 description = "Canopy's simulation (real git in throwaway folders, seeded), and the sample repositories for development."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish = false
 
 [features]

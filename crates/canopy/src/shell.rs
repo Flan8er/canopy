@@ -168,6 +168,10 @@ impl Shell {
         if event.keystroke.key != "escape" {
             return;
         }
+        if self.repo_work.as_ref().is_some_and(|w| w.has_pending()) {
+            self.cancel_pending(cx);
+            return;
+        }
         match self.page {
             Page::Repo { .. } | Page::Settings => self.back(cx),
             Page::Dashboard => {
@@ -199,6 +203,7 @@ impl Render for Shell {
             Page::Repo { key, tab } => self.render_repo(&key, tab, window, cx).into_any_element(),
             Page::Settings => self.render_settings(window, cx).into_any_element(),
         };
+        let confirm = self.render_confirm(cx);
         div()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
@@ -208,6 +213,8 @@ impl Render for Shell {
             .bg(t.bg)
             .font_family(SANS)
             .text_color(t.text)
+            .relative()
             .child(page)
+            .children(confirm)
     }
 }

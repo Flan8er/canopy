@@ -9,7 +9,7 @@
 
 use std::path::PathBuf;
 
-use canopy_sim::{ActionKind, Regression, shrink, simulate};
+use canopy_sim::{Action, ActionKind, Regression, shrink, simulate};
 
 fn env(key: &str, default: u64) -> u64 {
     std::env::var(key)
@@ -114,7 +114,27 @@ fn replays_every_saved_failure() {
 /// RULES.md SIM-9: the simulation reaches what it claims to.
 #[test]
 fn exercises_what_it_claims_to() {
-    let runs: Vec<_> = (4242..4248).map(|seed| simulate(seed, 150, None)).collect();
+    // Round robin: every kind in turn, with random targets, so each one gets many tries in
+    // realistic states however many kinds there are and however they're weighted.
+    let rounds = |seed: u64| -> Vec<Action> {
+        let mut rng = canopy_sim::rng::Rng::new(seed);
+        let mut actions = Vec::new();
+        for _ in 0..14 {
+            // Each round in a shuffled order, so no kind always follows the one that undoes it.
+            let mut kinds = ActionKind::ALL.to_vec();
+            for i in (1..kinds.len()).rev() {
+                kinds.swap(i, (rng.unit() * (i + 1) as f64) as usize);
+            }
+            actions.extend(kinds.into_iter().map(|kind| Action {
+                kind,
+                u: std::array::from_fn(|_| rng.unit()),
+            }));
+        }
+        actions
+    };
+    let runs: Vec<_> = (4242..4244)
+        .map(|seed| simulate(seed, 0, Some(&rounds(seed))))
+        .collect();
     for run in &runs {
         assert!(run.failure.is_none(), "{:?}", run.failure);
     }

@@ -4,7 +4,7 @@ mod changes;
 mod reading;
 mod state;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use changes::{ChangedFile, Changes, Side, changes};
 pub use reading::{Reading, ReadingEffect, ReadingEvent, Snapshot};

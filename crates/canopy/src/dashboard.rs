@@ -138,7 +138,7 @@ impl Shell {
                     .gap_1p5()
                     .min_w_0()
                     .text_color(t.text_faint)
-                    .child(icon(Icon::FolderOpen))
+                    .child(icon(Icon::FolderOpen).text_color(t.text_faint))
                     .child(div().font_family(MONO).text_xs().truncate().child(root)),
             )
             .child(div().flex_1())
@@ -151,7 +151,7 @@ impl Shell {
                         .gap_1()
                         .text_sm()
                         .text_color(t.text_faint)
-                        .child(icon(Icon::Reading))
+                        .child(icon(Icon::Reading).text_color(t.text_faint))
                         .child("Looking…"),
                 )
             })
@@ -390,7 +390,7 @@ fn repo_card(
                 .gap_1()
                 .text_xs()
                 .text_color(t.ok)
-                .child(icon(Icon::Check).size(px(12.)))
+                .child(icon(Icon::Check).size(px(12.)).text_color(t.ok))
                 .child("Nothing needs attention"),
             None => div()
                 .flex()

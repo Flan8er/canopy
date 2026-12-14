@@ -96,6 +96,7 @@ pub fn check(world: &World, repo: &Path) -> Result<Seen, Broken> {
     }
 
     check_attention(&facts, &truth)?;
+    check_offers(&facts, &truth)?;
     check_changes(world, repo, &facts, &truth)?;
 
     Ok(Seen {
@@ -146,6 +147,45 @@ fn check_attention(facts: &RepoFacts, truth: &Oracle) -> Result<(), Broken> {
             "a repository needs attention exactly when it has work only here, or something half-done",
             (found, should_need),
         )?;
+    }
+    Ok(())
+}
+
+/// Pull and Push are offered only when git's own counts say they would do something and succeed:
+/// Pull (fast-forward only) when the branch is behind and not ahead, Push when it's ahead and not
+/// behind, or when it has no upstream yet. Checked on every branch after every step, so it doesn't
+/// wait for a random action to try the offer (RULES.md SIM-5).
+fn check_offers(facts: &RepoFacts, truth: &Oracle) -> Result<(), Broken> {
+    let (settings, key) = (Settings::default(), RepoKey::new("sim"));
+    for branch in &facts.branches {
+        let Some((_, sync)) = truth
+            .branches
+            .iter()
+            .find(|(name, _)| name == branch.name.as_str())
+        else {
+            continue;
+        };
+        for offer in branch_offers(&settings, &key, facts, branch) {
+            let fits = match (&offer, sync) {
+                (Offer::Pull, Sync::Counts { ahead, behind }) => *ahead == 0 && *behind > 0,
+                (Offer::Pull, _) => false,
+                (
+                    Offer::Push {
+                        set_upstream: true, ..
+                    },
+                    s,
+                ) => *s == Sync::NoUpstream,
+                (Offer::Push { .. }, Sync::Counts { ahead, behind }) => *ahead > 0 && *behind == 0,
+                (Offer::Push { .. }, _) => false,
+                _ => true,
+            };
+            if !fits {
+                broken(
+                    "pull and push are offered only when git says they would work",
+                    (branch.name.as_str(), offer.label(), sync),
+                )?;
+            }
+        }
     }
     Ok(())
 }

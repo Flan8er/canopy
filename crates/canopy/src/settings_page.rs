@@ -348,7 +348,8 @@ impl Shell {
                     .overflow_y_scroll()
                     .p_6()
                     .flex()
-                    .justify_center()
+                    .flex_col()
+                    .items_center() // a column: a row would stretch the page to the window and never scroll
                     .child(
                         div()
                             .w_full()

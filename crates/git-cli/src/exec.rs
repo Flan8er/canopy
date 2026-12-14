@@ -196,6 +196,10 @@ impl Git {
             .args(argv)
             .env("LC_ALL", "C")
             .env("GIT_TERMINAL_PROMPT", "0") // never wait for a password on a terminal nobody sees
+            // Never open an editor nobody can see: continuing a rebase or a revert keeps git's message.
+            .env("GIT_EDITOR", "true")
+            .env("GIT_SEQUENCE_EDITOR", "true")
+            .env("GIT_MERGE_AUTOEDIT", "no")
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .stdin(if with_input {
                 Stdio::piped()
