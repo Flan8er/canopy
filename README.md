@@ -22,28 +22,38 @@ same `git` you already have, so nothing it does is different from what you'd typ
 left half-done, conflicts, uncommitted changes, commits only on this machine, commits waiting
 upstream, forgotten stashes, upstreams that no longer exist. Tiles at the top are filters; a
 search field narrows by name. It updates live as files change, and can fetch in the background.
+**Clone…** brings in a repository from a URL or a folder on disk; **New…** starts an empty one.
 
 **One repository.** Opens as its own page, with tabs:
 
 | Tab | What you can do |
 |---|---|
-| Overview | The working tree at a glance, what needs attention, the latest commit, remotes, and this repository's own settings |
-| Changes | See every changed file's diff; stage or unstage whole files or single hunks; write the message and commit |
-| History | Browse commits and their diffs; revert, cherry-pick or check one out |
-| Branches | Create a branch from here; switch, merge, push, publish, pull or delete |
+| Overview | The working tree at a glance, what needs attention, the latest commit, this repository's own settings; add, rename, re-point or remove remotes |
+| Changes | See every changed file's diff; stage, unstage or discard whole files or single hunks; stash; commit or amend; take ours or theirs in a conflict |
+| History | Browse commits and their diffs; revert, cherry-pick, check out, reset to, branch from or tag one |
+| Branches | Create, rename, switch, merge, rebase onto, push, publish, pull (or pull and rebase), force push with lease, delete, open as a worktree; check out or delete branches on the remote; push or delete tags |
 | Stashes | See what each stash holds; apply, pop or drop it |
-| Worktrees | Reveal, remove or prune worktrees |
+| Worktrees | Show, remove or prune worktrees |
+
+The header opens the repository in your editor, a terminal, your file manager, or its remote's web
+page.
 
 A merge, rebase, cherry-pick or revert that's in progress shows a banner with **Continue** (once
 nothing is conflicted) and **Abort**.
 
 **Safe by default.** Anything that destroys work asks first, and protected branches (`main`,
-`master`, `release/*` by default) ask twice. Dropping a stash or deleting a branch can be undone
-straight after. Canopy only offers what git will accept in the repository's current state, and
-says plainly when git refuses.
+`master`, `release/*` by default) ask twice; force push is never offered for them. Discards, drops,
+deletes, resets, merges, rebases, amends and renames can be undone, even after a restart, for as
+long as Settings keeps them. Canopy only offers what git will accept in the repository's current
+state, and says plainly when git refuses.
+
+**Nothing hidden.** Every git command Canopy runs is in the activity drawer at the bottom of the
+window, with what it printed; a long one can be cancelled there. The log is kept on your computer
+for 30 days (you choose), and Clear empties it.
 
 **Settings** live in one file, edited from the Settings page or by hand: the root folder,
-background fetching and protected branches, each of which a single repository can narrow.
+background fetching, protected branches (each of which a single repository can narrow), your
+editor and terminal, and how long the log is kept.
 
 ## Install
 

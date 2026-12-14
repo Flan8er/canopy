@@ -19,8 +19,8 @@ use git_cli::prelude::*;
 use crate::repo::Operation;
 
 pub use forms::{
-    FormError, add_remote, amend, branch_from, clone_folder_for, clone_repo, create_tag, init_repo,
-    rename_branch, rename_remote, set_remote_url, stash_changes,
+    Form, FormError, add_remote, amend, branch_from, clone_folder_for, clone_repo, create_tag,
+    form_open, init_repo, rename_branch, rename_remote, set_remote_url, stash_changes,
 };
 pub use lists::{
     branch_offers, change_offers, commit_offers, file_offers, hunk_offer, operation_offers,
@@ -73,10 +73,12 @@ pub enum Offer {
     Abort(Operation),
 
     // Changes
-    /// Throw away every change to these files, staged or not, untracked files included. Kept for
-    /// undo under `refs/canopy/undo/`.
+    /// Throw away every change to these files, staged or not, untracked files included; with no
+    /// paths, every change there is. Kept for undo under `refs/canopy/undo/`.
     Discard {
         paths: Vec<FilePath>,
+        /// The paths are untracked files (their undo comes from the stash's untracked part).
+        untracked: bool,
     },
     /// Throw away one hunk of a file's unstaged changes.
     DiscardHunk {
@@ -258,7 +260,7 @@ impl Offer {
             }
             Offer::Continue(op) => format!("Continue {}", op.word()),
             Offer::Abort(op) => format!("Abort {}", op.word()),
-            Offer::Discard { paths } if paths.len() == 1 => "Discard".into(),
+            Offer::Discard { paths, .. } if !paths.is_empty() => "Discard".into(),
             Offer::Discard { .. } => "Discard all".into(),
             Offer::DiscardHunk { .. } => "Discard hunk".into(),
             Offer::StashChanges { .. } => "Stash".into(),
@@ -435,9 +437,11 @@ impl Offer {
             Offer::Abort(Operation::Reverting) => vec![step(RevertAbort::default())],
             // A stash of just these files removes their changes; it's then kept under the pin
             // and taken off the stash list, so the list shows only the user's own stashes.
-            Offer::Discard { paths } => vec![
+            Offer::Discard { paths, .. } => vec![
                 step(StashPush {
-                    include_untracked: !crate::plants::planted(crate::plants::Plant::DiscardLeavesUntracked),
+                    include_untracked: !crate::plants::planted(
+                        crate::plants::Plant::DiscardLeavesUntracked,
+                    ),
                     message: Some("Canopy: discarded".into()),
                     paths: paths.clone(),
                 }),
@@ -627,8 +631,17 @@ impl Offer {
                 branch: branch.clone(),
                 commit: commit.clone(),
             }),
-            Offer::Discard { .. } => Some(Restore::ApplySaved {
+            // Everything: the whole stash goes back, staged as it was.
+            Offer::Discard { paths, .. } if paths.is_empty() => Some(Restore::ApplySaved {
                 pin: before.pin.clone(),
+            }),
+            // Some files: only those, from the stash's parts. Applying the whole stash would also
+            // re-apply everything else that was staged, which is still staged (found by the
+            // simulation: a stash of one file records the whole index).
+            Offer::Discard { paths, untracked } => Some(Restore::RestorePaths {
+                pin: before.pin.clone(),
+                paths: paths.clone(),
+                untracked: *untracked,
             }),
             Offer::DiscardHunk { patch, .. } => Some(Restore::ReapplyPatch {
                 patch: patch.clone(),

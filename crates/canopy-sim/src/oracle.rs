@@ -137,7 +137,11 @@ pub fn read(world: &World, repo: &Path) -> Oracle {
         .map(|n| n.trim().parse().unwrap())
         .unwrap_or(0);
     o.has_remote = !world.ok(repo, &["remote"]).trim().is_empty();
-    for name in world.ok(repo, &["remote"]).lines().filter(|l| !l.is_empty()) {
+    for name in world
+        .ok(repo, &["remote"])
+        .lines()
+        .filter(|l| !l.is_empty())
+    {
         let url = world
             .sh(repo, &["config", "--get", &format!("remote.{name}.url")])
             .unwrap_or_default();
@@ -152,7 +156,11 @@ pub fn read(world: &World, repo: &Path) -> Oracle {
         .map(str::to_owned)
         .collect();
     o.remote_branches.sort();
-    o.tags = world.ok(repo, &["tag", "--list"]).lines().map(str::to_owned).collect();
+    o.tags = world
+        .ok(repo, &["tag", "--list"])
+        .lines()
+        .map(str::to_owned)
+        .collect();
     o.tags.sort();
     o.detached = world
         .sh(repo, &["symbolic-ref", "--quiet", "HEAD"])

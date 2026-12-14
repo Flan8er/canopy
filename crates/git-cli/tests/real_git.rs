@@ -360,7 +360,8 @@ fn read_repo_reads_everything_and_the_rebase_markers() {
     assert_eq!(facts.status.head.branch, None, "a rebase detaches HEAD");
     assert_eq!(facts.branches.len(), 2);
     assert_eq!(facts.worktrees.len(), 1);
-    assert_eq!(facts.remotes, [RemoteName::new("origin")]);
+    let names: Vec<&RemoteName> = facts.remotes.iter().map(|r| &r.name).collect();
+    assert_eq!(names, [&RemoteName::new("origin")]);
 }
 
 /// A file with two changes far apart: two hunks.

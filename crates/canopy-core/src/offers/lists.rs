@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use git_cli::prelude::*;
 
-use super::{Offer, ResetMode};
+use super::{Form, Offer, ResetMode, form_open};
 use crate::branch::{BranchSync, branch_sync};
 use crate::fleet::RepoKey;
 use crate::plants::{Plant, planted};
@@ -39,17 +39,22 @@ pub fn change_offers(facts: &RepoFacts) -> Vec<Offer> {
     if all.is_empty() || !all.conflicted.is_empty() || busy(facts) {
         return Vec::new();
     }
-    let mut paths: Vec<FilePath> = all.all().map(|f| f.path.clone()).collect();
-    paths.sort();
-    paths.dedup();
     let mut offers = Vec::new();
-    // A stash needs a commit to stash against.
-    if facts.status.head.commit.is_some() {
+    // Stashing is a form (a message, untracked or not), open when `form_open` says; the same
+    // check decides whether its button is listed here.
+    if form_open(Form::StashChanges, facts).is_ok() {
         offers.push(Offer::StashChanges {
             message: None,
             untracked: !all.untracked.is_empty(),
         });
-        offers.push(Offer::Discard { paths });
+    }
+    // Discarding goes through a stash, so it needs a commit to stash against. Everything, without
+    // naming paths: git can't match a staged deletion by name (found by the simulation).
+    if facts.status.head.commit.is_some() {
+        offers.push(Offer::Discard {
+            paths: Vec::new(),
+            untracked: false,
+        });
     }
     offers
 }
@@ -81,10 +86,20 @@ pub fn file_offers(facts: &RepoFacts, file: &ChangedFile) -> Vec<Offer> {
         }
         // Discarding goes through a stash, which needs a commit and no conflicts.
         _ if facts.status.head.commit.is_none() || conflicted(facts) || busy(facts) => Vec::new(),
+        // A staged deletion is in neither the index nor the folder, so a stash can't name it:
+        // Unstage brings it back instead.
+        _ if staged_deletion(facts, &file.path) => Vec::new(),
         _ => vec![Offer::Discard {
             paths: vec![file.path.clone()],
+            untracked: file.side == Side::Untracked,
         }],
     }
+}
+
+fn staged_deletion(facts: &RepoFacts, path: &FilePath) -> bool {
+    facts.status.entries.iter().any(
+        |e| matches!(e, FileEntry::Changed { path: p, staged: Change::Deleted, .. } if p == path),
+    )
 }
 
 /// Discarding one hunk of a file's unstaged changes (`patch` from `git_cli`'s `patch_for`).
@@ -115,13 +130,23 @@ pub(super) fn push_remote(facts: &RepoFacts, branch: &BranchRef) -> Option<Remot
     let names: Vec<&RemoteName> = facts.remotes.iter().map(|r| &r.name).collect();
     upstream_remote(branch)
         .filter(|r| names.contains(&r))
-        .or_else(|| names.iter().find(|r| r.as_str() == "origin").map(|r| (*r).clone()))
+        .or_else(|| {
+            names
+                .iter()
+                .find(|r| r.as_str() == "origin")
+                .map(|r| (*r).clone())
+        })
         .or_else(|| names.first().map(|r| (*r).clone()))
 }
 
 /// The remote and branch name a branch tracks, from `refs/remotes/<remote>/<name>`.
 fn upstream_parts(facts: &RepoFacts, branch: &BranchRef) -> Option<(RemoteName, BranchName)> {
-    let full = branch.upstream.as_ref()?.name.as_str().strip_prefix("refs/remotes/")?;
+    let full = branch
+        .upstream
+        .as_ref()?
+        .name
+        .as_str()
+        .strip_prefix("refs/remotes/")?;
     // A remote's name has no `/`, but a branch's may: match against the remotes there are.
     facts.remotes.iter().find_map(|r| {
         let name = full.strip_prefix(r.name.as_str())?.strip_prefix('/')?;
@@ -130,7 +155,12 @@ fn upstream_parts(facts: &RepoFacts, branch: &BranchRef) -> Option<(RemoteName, 
 }
 
 fn upstream_remote(branch: &BranchRef) -> Option<RemoteName> {
-    let full = branch.upstream.as_ref()?.name.as_str().strip_prefix("refs/remotes/")?;
+    let full = branch
+        .upstream
+        .as_ref()?
+        .name
+        .as_str()
+        .strip_prefix("refs/remotes/")?;
     full.split('/').next().map(RemoteName::new)
 }
 
@@ -138,7 +168,10 @@ fn upstream_remote(branch: &BranchRef) -> Option<RemoteName> {
 /// `<repo>.worktrees/<branch>`.
 pub fn worktree_path(facts: &RepoFacts, branch: &BranchName) -> PathBuf {
     let top: &Path = &facts.dirs.top;
-    let name = top.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = top
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     top.with_file_name(format!("{name}.worktrees"))
         .join(branch.as_str().replace('/', "-"))
 }
@@ -200,9 +233,9 @@ pub fn branch_offers(
                     .map(|r| (remote, r.commit.clone()))
             });
             // Only to a remote branch of the same name: force-pushing elsewhere is a different act.
-            if let Some((remote, was)) = remote_commit.filter(|_| {
-                upstream_parts(facts, branch).is_some_and(|(_, n)| n == branch.name)
-            }) {
+            if let Some((remote, was)) = remote_commit
+                .filter(|_| upstream_parts(facts, branch).is_some_and(|(_, n)| n == branch.name))
+            {
                 offers.push(Offer::ForcePush {
                     branch: branch.name.clone(),
                     remote,

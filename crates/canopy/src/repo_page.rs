@@ -452,17 +452,19 @@ fn overview(
                         .child(icon(Icon::Remote).text_color(t.text_faint))
                         .child(div().font_family(MONO).child(r.name.to_string()))
                         .child(div().flex_1())
-                        .child(form_button(
+                        .children(form_button(
                             SharedString::from(format!("remote-url-{i}")),
                             "Change URL…",
                             FormKind::SetRemoteUrl(r.clone()),
+                            facts,
                             this,
                             cx,
                         ))
-                        .child(form_button(
+                        .children(form_button(
                             SharedString::from(format!("remote-rename-{i}")),
                             "Rename…",
                             FormKind::RenameRemote(r.name.clone()),
+                            facts,
                             this,
                             cx,
                         ))
@@ -504,10 +506,11 @@ fn overview(
                         .text_color(t.text_faint)
                         .child(format!("Last fetched {fetched}")),
                 )
-                .child(form_button(
+                .children(form_button(
                     "add-remote",
                     "Add remote…",
                     FormKind::AddRemote,
+                    facts,
                     this,
                     cx,
                 )),
@@ -653,10 +656,11 @@ impl Shell {
                         div()
                             .flex()
                             .gap_1()
-                            .child(form_button(
+                            .children(form_button(
                                 SharedString::from(format!("rename-{}", b.name)),
                                 "Rename…",
                                 FormKind::RenameBranch(b.name.clone()),
+                                facts,
                                 this,
                                 cx,
                             ))

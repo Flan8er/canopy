@@ -30,20 +30,45 @@ pub struct Before {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Restore {
     /// Put a dropped stash back on the list.
-    StoreStash { commit: CommitId, message: String },
+    StoreStash {
+        commit: CommitId,
+        message: String,
+    },
     /// Make a deleted branch again, where it was.
-    CreateBranch { branch: BranchName, commit: CommitId },
+    CreateBranch {
+        branch: BranchName,
+        commit: CommitId,
+    },
     /// Move the current branch back to `to`, keeping every uncommitted edit (refused if one would be
     /// lost), though staged edits come back unstaged; then, if the changes from before were saved
     /// under a pin, apply them again, staged as they were.
-    MoveHead { to: CommitId, saved: Option<String> },
+    MoveHead {
+        to: CommitId,
+        saved: Option<String>,
+    },
     /// Apply discarded changes again (kept under a pin).
-    ApplySaved { pin: String },
+    ApplySaved {
+        pin: String,
+    },
+    /// Put some discarded files back from the stash kept under a pin: each file's staged and
+    /// unstaged versions, and nothing else.
+    RestorePaths {
+        pin: String,
+        paths: Vec<FilePath>,
+        untracked: bool,
+    },
     /// Apply a discarded hunk again.
-    ReapplyPatch { patch: String },
+    ReapplyPatch {
+        patch: String,
+    },
     /// Undo an amend: back to the commit before it, with its changes staged.
-    UnAmend { previous: CommitId },
-    RenameBranch { from: BranchName, to: BranchName },
+    UnAmend {
+        previous: CommitId,
+    },
+    RenameBranch {
+        from: BranchName,
+        to: BranchName,
+    },
     /// Put a remote branch back at a commit (after deleting or force-pushing it).
     PushBranch {
         remote: RemoteName,
@@ -56,10 +81,22 @@ pub enum Restore {
         commit: CommitId,
         message: Option<String>,
     },
-    AddRemote { name: RemoteName, url: String },
-    SetRemoteUrl { name: RemoteName, url: String },
-    RenameRemote { from: RemoteName, to: RemoteName },
-    AddWorktree { path: PathBuf, branch: BranchName },
+    AddRemote {
+        name: RemoteName,
+        url: String,
+    },
+    SetRemoteUrl {
+        name: RemoteName,
+        url: String,
+    },
+    RenameRemote {
+        from: RemoteName,
+        to: RemoteName,
+    },
+    AddWorktree {
+        path: PathBuf,
+        branch: BranchName,
+    },
 }
 
 impl Restore {
@@ -81,13 +118,41 @@ impl Restore {
                     commit: rev(to),
                     ..Reset::default()
                 })];
-                if let Some(pin) = saved.as_ref().filter(|_| !planted(Plant::UndoSkipsSavedChanges)) {
+                if let Some(pin) = saved
+                    .as_ref()
+                    .filter(|_| !planted(Plant::UndoSkipsSavedChanges))
+                {
                     steps.push(step(StashApply {
                         stash: Some(Revision::new(pin.as_str())),
                     }));
                 }
                 steps
             }
+            // A stash commit's parts: `^2` the index, `^3` the untracked files, itself the folder.
+            Restore::RestorePaths {
+                pin,
+                paths,
+                untracked: true,
+            } => vec![step(RestoreFrom {
+                source: Some(Revision::new(format!("{pin}^3"))),
+                worktree: true,
+                paths: paths.clone(),
+                ..RestoreFrom::default()
+            })],
+            Restore::RestorePaths { pin, paths, .. } => vec![
+                step(RestoreFrom {
+                    source: Some(Revision::new(format!("{pin}^2"))),
+                    staged: true,
+                    worktree: true,
+                    paths: paths.clone(),
+                }),
+                step(RestoreFrom {
+                    source: Some(Revision::new(pin.as_str())),
+                    worktree: true,
+                    paths: paths.clone(),
+                    ..RestoreFrom::default()
+                }),
+            ],
             Restore::ApplySaved { pin } => vec![step(StashApply {
                 stash: Some(Revision::new(pin.as_str())),
             })],
@@ -151,7 +216,7 @@ impl Restore {
     pub fn pin(&self) -> Option<&str> {
         match self {
             Restore::MoveHead { saved, .. } => saved.as_deref(),
-            Restore::ApplySaved { pin } => Some(pin),
+            Restore::ApplySaved { pin } | Restore::RestorePaths { pin, .. } => Some(pin),
             _ => None,
         }
     }
@@ -162,6 +227,7 @@ impl Restore {
             self,
             Restore::MoveHead { .. }
                 | Restore::ApplySaved { .. }
+                | Restore::RestorePaths { .. }
                 | Restore::ReapplyPatch { .. }
                 | Restore::PushBranch { .. }
                 | Restore::AddWorktree { .. }
@@ -175,7 +241,9 @@ impl Restore {
         let has_branch = |name: &BranchName| facts.branches.iter().any(|b| &b.name == name);
         let has_remote = |name: &RemoteName| facts.remotes.iter().any(|r| &r.name == name);
         match self {
-            Restore::StoreStash { commit, .. } => !facts.stashes.iter().any(|s| &s.commit == commit),
+            Restore::StoreStash { commit, .. } => {
+                !facts.stashes.iter().any(|s| &s.commit == commit)
+            }
             Restore::CreateBranch { branch, .. } => !has_branch(branch),
             // Only while HEAD is where the undone offer left it: undoing after more commits would
             // take those away too.
@@ -183,7 +251,7 @@ impl Restore {
                 !busy && head_after.is_some() && facts.status.head.commit.as_ref() == head_after
             }
             // A stash won't apply over a conflict; a patch applies whenever its lines are there.
-            Restore::ApplySaved { .. } => !busy,
+            Restore::ApplySaved { .. } | Restore::RestorePaths { .. } => !busy,
             Restore::ReapplyPatch { .. } => true,
             Restore::RenameBranch { from, to } => has_branch(from) && !has_branch(to),
             Restore::PushBranch { remote, .. } => has_remote(remote),
@@ -193,9 +261,10 @@ impl Restore {
             Restore::RenameRemote { from, to } => has_remote(from) && !has_remote(to),
             Restore::AddWorktree { path, branch } => {
                 has_branch(branch)
-                    && !facts.worktrees.iter().any(|w| {
-                        &w.path == path || w.branch.as_ref() == Some(branch)
-                    })
+                    && !facts
+                        .worktrees
+                        .iter()
+                        .any(|w| &w.path == path || w.branch.as_ref() == Some(branch))
             }
         }
     }

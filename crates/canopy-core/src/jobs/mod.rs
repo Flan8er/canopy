@@ -11,7 +11,7 @@ mod journal;
 #[cfg(test)]
 mod tests;
 
-pub use activity::{ActivityEntry, Exit, cap_output, day_expired, OUTPUT_LIMIT};
+pub use activity::{ActivityEntry, Exit, OUTPUT_LIMIT, cap_output, day_expired};
 pub use journal::{JournalEntry, keep_in_journal, undoable};
 
 use serde::{Deserialize, Serialize};
@@ -28,11 +28,18 @@ pub enum JobState {
     /// Waiting for the repository's other job to finish.
     Queued,
     /// Running step `step` (from 0).
-    Running { step: usize },
+    Running {
+        step: usize,
+    },
     /// Asked to stop while running `step`; waiting for git to exit.
-    Stopping { step: usize },
+    Stopping {
+        step: usize,
+    },
     Succeeded,
-    Failed { step: usize, reason: String },
+    Failed {
+        step: usize,
+        reason: String,
+    },
     Cancelled,
 }
 
@@ -95,7 +102,10 @@ impl JobState {
     }
 
     pub fn is_over(&self) -> bool {
-        matches!(self, JobState::Succeeded | JobState::Failed { .. } | JobState::Cancelled)
+        matches!(
+            self,
+            JobState::Succeeded | JobState::Failed { .. } | JobState::Cancelled
+        )
     }
 
     pub fn is_active(&self) -> bool {
@@ -113,7 +123,9 @@ pub trait Queued {
 /// `jobs` are in the order they were asked for.
 pub fn next_to_start<'a, J: Queued>(jobs: &'a [J], repo: &RepoKey) -> Option<&'a J> {
     let mine = || jobs.iter().filter(|j| j.repo() == repo);
-    if mine().any(|j| j.state().is_active()) && !crate::plants::planted(crate::plants::Plant::QueueStartsTwo) {
+    if mine().any(|j| j.state().is_active())
+        && !crate::plants::planted(crate::plants::Plant::QueueStartsTwo)
+    {
         return None;
     }
     mine().find(|j| *j.state() == JobState::Queued)

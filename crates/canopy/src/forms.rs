@@ -33,6 +33,21 @@ pub enum FormKind {
 }
 
 impl FormKind {
+    /// The model's name for it, which says when it can be opened. Clone and New work on the root,
+    /// so they're always open.
+    fn form(&self) -> Option<Form> {
+        Some(match self {
+            FormKind::RenameBranch(_) => Form::RenameBranch,
+            FormKind::BranchFrom(_) => Form::BranchFrom,
+            FormKind::CreateTag(_) => Form::CreateTag,
+            FormKind::AddRemote => Form::AddRemote,
+            FormKind::SetRemoteUrl(_) => Form::SetRemoteUrl,
+            FormKind::RenameRemote(_) => Form::RenameRemote,
+            FormKind::StashChanges => Form::StashChanges,
+            FormKind::CloneRepo | FormKind::InitRepo => return None,
+        })
+    }
+
     fn title(&self) -> String {
         match self {
             FormKind::RenameBranch(b) => format!("Rename {b}"),
@@ -204,7 +219,7 @@ impl Shell {
             FormKind::BranchFrom(commit) => branch_from(&need()?, commit, &a),
             FormKind::CreateTag(commit) => create_tag(&need()?, commit, &a, &b),
             FormKind::AddRemote => add_remote(&need()?, &a, &b),
-            FormKind::SetRemoteUrl(remote) => set_remote_url(remote, &a),
+            FormKind::SetRemoteUrl(remote) => set_remote_url(&need()?, remote, &a),
             FormKind::RenameRemote(from) => rename_remote(&need()?, from, &a),
             FormKind::StashChanges => stash_changes(&need()?, &a, untracked),
             FormKind::CloneRepo => clone_repo(&a, &b, exists),
@@ -410,35 +425,45 @@ impl Shell {
     }
 }
 
-/// A button that opens a form, looking like the offer buttons beside it.
+/// A button that opens a form, looking like the offer buttons beside it; only while the model
+/// says the form can be opened (`form_open`), so a shown form never refuses for a reason it could
+/// have known.
 pub fn form_button(
     id: impl Into<SharedString>,
     label: &'static str,
     kind: FormKind,
+    facts: &RepoFacts,
     this: &gpui::WeakEntity<Shell>,
     cx: &App,
-) -> AnyElement {
+) -> Option<AnyElement> {
+    if let Some(form) = kind.form()
+        && form_open(form, facts).is_err()
+    {
+        return None;
+    }
     let t = theme(cx);
     let this = this.clone();
     let hover = t.hover;
-    div()
-        .id(id.into())
-        .flex_shrink_0()
-        .px_2()
-        .py(px(2.))
-        .rounded(px(2.))
-        .border_1()
-        .border_color(t.border)
-        .bg(t.surface)
-        .text_xs()
-        .text_color(t.text)
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover))
-        .on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            let kind = kind.clone();
-            this.update(cx, |s, cx| s.open_form(kind, cx)).ok();
-        })
-        .child(label)
-        .into_any_element()
+    Some(
+        div()
+            .id(id.into())
+            .flex_shrink_0()
+            .px_2()
+            .py(px(2.))
+            .rounded(px(2.))
+            .border_1()
+            .border_color(t.border)
+            .bg(t.surface)
+            .text_xs()
+            .text_color(t.text)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                let kind = kind.clone();
+                this.update(cx, |s, cx| s.open_form(kind, cx)).ok();
+            })
+            .child(label)
+            .into_any_element(),
+    )
 }

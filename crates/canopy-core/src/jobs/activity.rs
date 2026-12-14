@@ -50,7 +50,11 @@ pub fn cap_output(text: &str, limit: usize) -> String {
         end += 1;
     }
     let cut = text.len() - start - (text.len() - end);
-    format!("{}\n… {cut} bytes not kept …\n{}", &text[..start], &text[end..])
+    format!(
+        "{}\n… {cut} bytes not kept …\n{}",
+        &text[..start],
+        &text[end..]
+    )
 }
 
 /// Whether a day's log (the UTC day that starts at `day_start`) is older than `keep_days` days at

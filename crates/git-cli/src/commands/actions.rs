@@ -244,6 +244,17 @@ impl Query for StashCreate {
 }
 
 git_args! {
+    /// `git restore --source`: set files to how they are in another commit or tree, in the index,
+    /// the working tree, or both. A tracked file the source doesn't have is removed.
+    pub struct RestoreFrom: write ["restore"] {
+        pub source: Option<Revision> = "--source",
+        pub staged: bool = "--staged",
+        pub worktree: bool = "--worktree",
+        pub paths: Vec<FilePath> = pathspec,
+    }
+}
+
+git_args! {
     /// `git checkout --ours/--theirs`: take one side of a conflicted file.
     pub struct CheckoutSide: write ["checkout"] {
         pub ours: bool = "--ours",

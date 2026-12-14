@@ -52,7 +52,9 @@ pub fn churn(index: usize, seed: u64, rounds: usize) -> Outcome {
                     (r, _) if r < 0.1 => JobEvent::StepFailed("no".into()),
                     _ => JobEvent::StepSucceeded,
                 };
-                job.state = std::mem::replace(&mut job.state, JobState::Cancelled).on(event, job.steps).0;
+                job.state = std::mem::replace(&mut job.state, JobState::Cancelled)
+                    .on(event, job.steps)
+                    .0;
             }
             for repo in &repos {
                 let next = next_to_start(&jobs, repo).map(|j| j as *const J);
@@ -66,7 +68,10 @@ pub fn churn(index: usize, seed: u64, rounds: usize) -> Outcome {
             }
         }
         for repo in &repos {
-            let running = jobs.iter().filter(|j| &j.repo == repo && j.state.is_active()).count();
+            let running = jobs
+                .iter()
+                .filter(|j| &j.repo == repo && j.state.is_active())
+                .count();
             if running > 1 {
                 return Outcome::Failed(index, format!("{running} jobs running at once in {repo}"));
             }

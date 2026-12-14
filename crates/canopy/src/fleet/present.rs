@@ -222,10 +222,11 @@ pub fn offer_done(offer: &Offer) -> String {
     match offer {
         Offer::Continue(op) => format!("Finished the {}", op_name(*op)),
         Offer::Abort(op) => format!("Stopped the {}", op_name(*op)),
-        Offer::Discard { paths } if paths.len() == 1 => {
+        Offer::Discard { paths, .. } if paths.len() == 1 => {
             format!("Discarded changes to {}", paths[0])
         }
-        Offer::Discard { paths } => format!("Discarded changes to {} files", paths.len()),
+        Offer::Discard { paths, .. } if paths.is_empty() => "Discarded every change".into(),
+        Offer::Discard { paths, .. } => format!("Discarded changes to {} files", paths.len()),
         Offer::DiscardHunk { path, .. } => format!("Discarded a hunk of {path}"),
         Offer::StashChanges { .. } => "Stashed the changes".into(),
         Offer::Amend { .. } => "Amended the last commit".into(),
@@ -298,12 +299,12 @@ pub fn offer_confirmation(offer: &Offer, confirmed_once: bool) -> (String, Strin
             "Drop this stash?".into(),
             format!("\"{message}\" leaves the list. {UNDO}"),
         ),
-        Offer::Discard { paths } if paths.len() == 1 => (
+        Offer::Discard { paths, .. } if paths.len() == 1 => (
             format!("Discard the changes to {}?", paths[0]),
             format!("Staged and unstaged changes go, and the file too if it's new. {UNDO}"),
         ),
-        Offer::Discard { paths } => (
-            format!("Discard every change ({} files)?", paths.len()),
+        Offer::Discard { .. } => (
+            "Discard every change?".to_owned(),
             format!("Staged, unstaged and untracked changes all go. {UNDO}"),
         ),
         Offer::DiscardHunk { path, .. } => (

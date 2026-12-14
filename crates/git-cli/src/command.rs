@@ -123,6 +123,7 @@ git_commands! {
         StashPush(StashPush),
         StashCreate(StashCreate),
         CheckoutSide(CheckoutSide),
+        RestoreFrom(RestoreFrom),
         UpdateRef(UpdateRef),
         DeleteRef(DeleteRef),
         RevParse(RevParse),

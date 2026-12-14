@@ -8,22 +8,55 @@ fn every_row_of_the_job_table() {
     use JobEffect::*;
     use JobEvent::*;
     use JobState::*;
-    let failed = || Failed { step: 1, reason: "no".into() };
+    let failed = || Failed {
+        step: 1,
+        reason: "no".into(),
+    };
     let rows: Vec<(JobState, JobEvent, JobState, Option<JobEffect>)> = vec![
         (Queued, Start, Running { step: 0 }, Some(RunStep(0))),
         (Queued, Cancel, Cancelled, Some(Finished)),
         (Queued, StepSucceeded, Queued, None),
         (Queued, StepFailed("x".into()), Queued, None),
         (Queued, StepStopped, Queued, None),
-        (Running { step: 0 }, StepSucceeded, Running { step: 1 }, Some(RunStep(1))),
-        (Running { step: 2 }, StepSucceeded, Succeeded, Some(Finished)),
-        (Running { step: 1 }, StepFailed("no".into()), failed(), Some(Finished)),
-        (Running { step: 1 }, Cancel, Stopping { step: 1 }, Some(StopProcess)),
+        (
+            Running { step: 0 },
+            StepSucceeded,
+            Running { step: 1 },
+            Some(RunStep(1)),
+        ),
+        (
+            Running { step: 2 },
+            StepSucceeded,
+            Succeeded,
+            Some(Finished),
+        ),
+        (
+            Running { step: 1 },
+            StepFailed("no".into()),
+            failed(),
+            Some(Finished),
+        ),
+        (
+            Running { step: 1 },
+            Cancel,
+            Stopping { step: 1 },
+            Some(StopProcess),
+        ),
         (Running { step: 1 }, StepStopped, Cancelled, Some(Finished)),
         (Running { step: 1 }, Start, Running { step: 1 }, None),
         (Stopping { step: 1 }, StepStopped, Cancelled, Some(Finished)),
-        (Stopping { step: 1 }, StepSucceeded, Cancelled, Some(Finished)),
-        (Stopping { step: 1 }, StepFailed("no".into()), failed(), Some(Finished)),
+        (
+            Stopping { step: 1 },
+            StepSucceeded,
+            Cancelled,
+            Some(Finished),
+        ),
+        (
+            Stopping { step: 1 },
+            StepFailed("no".into()),
+            failed(),
+            Some(Finished),
+        ),
         (Stopping { step: 1 }, Cancel, Stopping { step: 1 }, None),
         (Stopping { step: 1 }, Start, Stopping { step: 1 }, None),
         (Succeeded, Cancel, Succeeded, None),
@@ -31,9 +64,17 @@ fn every_row_of_the_job_table() {
         (failed(), StepSucceeded, failed(), None),
     ];
     for (from, event, to, effect) in rows {
-        assert_eq!(from.clone().on(event.clone(), 3), (to, effect), "{from:?} on {event:?}");
+        assert_eq!(
+            from.clone().on(event.clone(), 3),
+            (to, effect),
+            "{from:?} on {event:?}"
+        );
     }
-    assert_eq!(Queued.on(Start, 0), (Succeeded, Some(Finished)), "a job with no steps");
+    assert_eq!(
+        Queued.on(Start, 0),
+        (Succeeded, Some(Finished)),
+        "a job with no steps"
+    );
 }
 
 struct J(RepoKey, JobState);
@@ -74,7 +115,10 @@ fn output_keeps_its_start_and_end() {
 fn days_expire_after_the_setting() {
     const DAY: i64 = 86_400;
     let day = Timestamp(10 * DAY);
-    assert!(!day_expired(day, Timestamp(10 * DAY + 5), 0), "today is kept");
+    assert!(
+        !day_expired(day, Timestamp(10 * DAY + 5), 0),
+        "today is kept"
+    );
     assert!(day_expired(day, Timestamp(11 * DAY), 0));
     assert!(!day_expired(day, Timestamp(40 * DAY), 30));
     assert!(day_expired(day, Timestamp(41 * DAY), 30));
@@ -89,7 +133,10 @@ fn the_journal_keeps_recent_entries_per_repository() {
         repo: RepoKey::new(repo),
         at: Timestamp(at),
         done: String::new(),
-        restore: Restore::AddRemote { name: RemoteName::new("o"), url: "u".into() },
+        restore: Restore::AddRemote {
+            name: RemoteName::new("o"),
+            url: "u".into(),
+        },
         head_after: Some(CommitId::new("a".repeat(40))),
     };
     let mut entries: Vec<JournalEntry> = (0..25).map(|i| entry("a", 1000 + i)).collect();

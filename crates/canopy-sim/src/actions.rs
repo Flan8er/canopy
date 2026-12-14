@@ -669,12 +669,21 @@ pub fn apply(world: &mut World, action: &Action) -> Outcome {
             }
             let _ = world.sh(&elsewhere, &["fetch", "-q", "--prune", "origin"]);
             let target = format!("origin/{branch}");
-            if world.sh(&elsewhere, &["rev-parse", "--verify", "--quiet", &target]).is_err() {
+            if world
+                .sh(&elsewhere, &["rev-parse", "--verify", "--quiet", &target])
+                .is_err()
+            {
                 return Outcome::Skipped; // never pushed
             }
             world.ok(&elsewhere, &["checkout", "-q", "-B", "work", &target]);
             commit_line(world, &elsewhere, pick(FILES, u1).unwrap(), "theirs");
-            if world.sh(&elsewhere, &["push", "-q", "origin", &format!("work:{branch}")]).is_err() {
+            if world
+                .sh(
+                    &elsewhere,
+                    &["push", "-q", "origin", &format!("work:{branch}")],
+                )
+                .is_err()
+            {
                 return Outcome::Refused(index);
             }
             commit_line(world, &h.path, pick(FILES, u2).unwrap(), "ours");
@@ -780,4 +789,3 @@ fn canopy(
         Err(e) => Outcome::Failed(index, format!("{command}: {}", e.reason())),
     }
 }
-

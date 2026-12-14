@@ -160,7 +160,10 @@ fn check_refs(facts: &RepoFacts, truth: &Oracle) -> Result<(), Broken> {
         .map(|r| (r.name.to_string(), r.url.clone()))
         .collect();
     if remotes != truth.remotes {
-        broken("the remotes and their URLs match git's", (remotes, &truth.remotes))?;
+        broken(
+            "the remotes and their URLs match git's",
+            (remotes, &truth.remotes),
+        )?;
     }
     let mut remote_branches: Vec<String> = facts
         .remote_branches

@@ -138,7 +138,15 @@ mod tests {
                     || line.contains("icon(icon_kind)")
                     || line.contains("icon(change_icon)")
                 {
-                    let window = lines[i..(i + 3).min(lines.len())].join(" ");
+                    // The whole method chain: this line and every following line that
+                    // continues it (`.size(…)`, `.text_color(…)`), however rustfmt breaks it.
+                    let chain = lines[i + 1..]
+                        .iter()
+                        .take_while(|l| l.trim_start().starts_with('.'));
+                    let window = std::iter::once(*line)
+                        .chain(chain.copied())
+                        .collect::<Vec<_>>()
+                        .join(" ");
                     if !window.contains("text_color") {
                         offenders.push(format!(
                             "{}:{}: {}",

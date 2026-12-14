@@ -86,7 +86,8 @@ impl Query for RemoteBranchList {
 }
 
 /// For tags, also the first line of an annotated tag's own message.
-const TAG_FORMAT: &str = "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(contents:subject)";
+const TAG_FORMAT: &str =
+    "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(contents:subject)";
 
 git_args! {
     /// `git for-each-ref refs/tags`: every tag.
@@ -145,7 +146,8 @@ mod tests {
     fn remote_branches_skip_head_and_tags_peel() {
         let a = "a".repeat(40);
         let b = "b".repeat(40);
-        let out = format!("refs/remotes/origin/HEAD\0{a}\0\nrefs/remotes/origin/feature/x\0{a}\0\n");
+        let out =
+            format!("refs/remotes/origin/HEAD\0{a}\0\nrefs/remotes/origin/feature/x\0{a}\0\n");
         let found = RemoteBranchList::parse(&out).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].name.as_str(), "feature/x");
@@ -157,6 +159,9 @@ mod tests {
             (tags[0].commit.as_str(), tags[0].message.as_deref()),
             (b.as_str(), Some("First"))
         );
-        assert_eq!((tags[1].commit.as_str(), tags[1].message.as_deref()), (a.as_str(), None));
+        assert_eq!(
+            (tags[1].commit.as_str(), tags[1].message.as_deref()),
+            (a.as_str(), None)
+        );
     }
 }

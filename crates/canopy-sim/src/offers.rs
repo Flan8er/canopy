@@ -91,41 +91,72 @@ fn all_offers(world: &World, repo: &Path, facts: &RepoFacts) -> Vec<Offer> {
     offers
 }
 
-/// An offer made from words, as the forms make them: names the simulation makes up (always new),
-/// messages, and URLs of the repository's own remote.
-fn form_offer(world: &mut World, repo_index: usize, facts: &RepoFacts, u: f64, v: f64) -> Option<Offer> {
+/// An offer made from words, as a form makes it: one of the forms open right now (`form_open`,
+/// the check that shows its button), with words the simulation makes up that are always good
+/// (new names, its own remote's URL). `None` when no open form has what it needs (a branch, a
+/// remote); `Some(Err)` when an open form refused good words, which is a bug.
+fn form_offer(
+    world: &mut World,
+    repo_index: usize,
+    facts: &RepoFacts,
+    u: f64,
+    v: f64,
+) -> Option<Result<Offer, FormError>> {
+    let open: Vec<Form> = Form::ALL
+        .into_iter()
+        .filter(|f| form_open(*f, facts).is_ok())
+        .collect();
+    let form = *pick(&open, u)?;
     let head = facts.status.head.commit.clone();
     let origin = world.repos[repo_index].origin.clone();
     let name = world.name("sim");
-    let kinds = 8;
-    let made = match ((u * kinds as f64) as usize).min(kinds - 1) {
-        0 => facts
-            .branches
-            .get((v * facts.branches.len() as f64) as usize)
-            .map(|b| rename_branch(facts, &b.name, &format!("renamed-{name}"))),
-        1 => head.map(|c| branch_from(facts, &c, &format!("from-{name}"))),
-        2 => head.map(|c| {
+    Some(match form {
+        Form::RenameBranch => {
+            let branch = pick(&facts.branches, v)?;
+            rename_branch(facts, &branch.name, &format!("renamed-{name}"))
+        }
+        Form::BranchFrom => branch_from(facts, &head?, &format!("from-{name}")),
+        Form::CreateTag => {
             let message = if v < 0.5 { "" } else { "A release" };
-            create_tag(facts, &c, &format!("v-{name}"), message)
-        }),
-        3 => origin.map(|o| add_remote(facts, &format!("mirror-{name}"), &o.display().to_string())),
-        4 => facts.remotes.first().map(|r| {
-            let url = origin.map_or(r.url.clone(), |o| o.display().to_string());
-            set_remote_url(r, &url)
-        }),
-        5 => facts
-            .remotes
-            .first()
-            .map(|r| rename_remote(facts, &r.name, &format!("remote-{name}"))),
-        6 => Some(stash_changes(facts, if v < 0.5 { "" } else { "parked" }, v < 0.7)),
-        _ => Some(amend(facts, &format!("Amended {name}"))),
-    }?;
-    made.ok()
+            create_tag(facts, &head?, &format!("v-{name}"), message)
+        }
+        Form::AddRemote => add_remote(
+            facts,
+            &format!("mirror-{name}"),
+            &origin?.display().to_string(),
+        ),
+        Form::SetRemoteUrl => {
+            let remote = facts.remotes.first()?;
+            let url = origin.map_or(remote.url.clone(), |o| o.display().to_string());
+            set_remote_url(facts, remote, &url)
+        }
+        Form::RenameRemote => {
+            let remote = facts.remotes.first()?;
+            rename_remote(facts, &remote.name, &format!("remote-{name}"))
+        }
+        Form::StashChanges => {
+            // Untracked files too when there's nothing else, as anyone would choose.
+            let all = changes(&facts.status);
+            let only_untracked = all.staged.is_empty() && all.unstaged.is_empty();
+            stash_changes(
+                facts,
+                if v < 0.5 { "" } else { "parked" },
+                only_untracked || v < 0.7,
+            )
+        }
+        Form::Amend => amend(facts, &format!("Amended {name}")),
+    })
 }
 
 /// Runs an offer's steps as the app does (pinning what its undo needs), and holds it to what it
 /// claims. Returns what was true before it, for its undo.
-fn run(world: &mut World, index: usize, repo: &Path, facts: &RepoFacts, offer: &Offer) -> Result<Before, Outcome> {
+fn run(
+    world: &mut World,
+    index: usize,
+    repo: &Path,
+    facts: &RepoFacts,
+    offer: &Offer,
+) -> Result<Before, Outcome> {
     let git = world.git();
     let pin = format!("{UNDO_REFS}sim-{}", world.name(""));
     let mut before = Before {
@@ -134,7 +165,11 @@ fn run(world: &mut World, index: usize, repo: &Path, facts: &RepoFacts, offer: &
         pin: pin.clone(),
     };
     world.clock += 60;
-    let place = if offer.runs_in_root() { world.root.clone() } else { repo.to_path_buf() };
+    let place = if offer.runs_in_root() {
+        world.root.clone()
+    } else {
+        repo.to_path_buf()
+    };
     if offer.saves_worktree()
         && let Ok(Some(id)) = git.read(&place, StashCreate::default())
     {
@@ -147,7 +182,10 @@ fn run(world: &mut World, index: usize, repo: &Path, facts: &RepoFacts, offer: &
             .into(),
         );
         if let Err(e) = pinned {
-            return Err(Outcome::Failed(index, format!("pinning for {offer:?}: {}", e.reason())));
+            return Err(Outcome::Failed(
+                index,
+                format!("pinning for {offer:?}: {}", e.reason()),
+            ));
         }
         before.saved = Some(id);
     }
@@ -158,26 +196,46 @@ fn run(world: &mut World, index: usize, repo: &Path, facts: &RepoFacts, offer: &
             } else {
                 Outcome::Failed(
                     index,
-                    format!("offered {offer:?}, git refused `{}`: {}", step.command, e.reason()),
+                    format!(
+                        "offered {offer:?}, git refused `{}`: {}",
+                        step.command,
+                        e.reason()
+                    ),
                 )
             });
         }
     }
-    let after = read_repo(&git, repo).map_err(|e| Outcome::Failed(index, format!("reading after {offer:?}: {e}")))?;
+    // The world's scenarios push to `origin`: once Canopy renames or removes it, the world knows
+    // the repository has none (as its own RemoveRemote action does).
+    if let Offer::RemoveRemote { name, .. } | Offer::RenameRemote { from: name, .. } = offer
+        && name.as_str() == "origin"
+        && let Some(sim_repo) = world.repos.get_mut(index)
+    {
+        sim_repo.origin = None;
+        sim_repo.elsewhere = None;
+    }
+    let after = read_repo(&git, repo)
+        .map_err(|e| Outcome::Failed(index, format!("reading after {offer:?}: {e}")))?;
     match offer {
         Offer::Abort(_) if operation(&after.markers).is_some() => {
-            return Err(Outcome::Failed(index, format!("{offer:?} left an operation under way")));
+            return Err(Outcome::Failed(
+                index,
+                format!("{offer:?} left an operation under way"),
+            ));
         }
-        Offer::Discard { paths } => {
+        Offer::Discard { paths, .. } => {
             let left: Vec<&FilePath> = after
                 .status
                 .entries
                 .iter()
                 .map(FileEntry::path)
-                .filter(|p| paths.contains(p))
+                .filter(|p| paths.is_empty() || paths.contains(p))
                 .collect();
             if !left.is_empty() {
-                return Err(Outcome::Failed(index, format!("discarding left changes to {left:?}")));
+                return Err(Outcome::Failed(
+                    index,
+                    format!("discarding left changes to {left:?}"),
+                ));
             }
         }
         _ => {}
@@ -208,7 +266,10 @@ fn pick_and_run(
         Ok(facts) => facts,
         Err(e) => return Outcome::Failed(index, format!("reading: {e}")),
     };
-    let offers: Vec<Offer> = all_offers(world, repo, &facts).into_iter().filter(which).collect();
+    let offers: Vec<Offer> = all_offers(world, repo, &facts)
+        .into_iter()
+        .filter(which)
+        .collect();
     let Some(offer) = pick(&offers, u).cloned() else {
         return Outcome::Skipped;
     };
@@ -227,8 +288,15 @@ pub fn canopy_form(world: &mut World, index: usize, repo: &Path, u: f64, v: f64)
         Ok(facts) => facts,
         Err(e) => return Outcome::Failed(index, format!("reading: {e}")),
     };
-    let Some(offer) = form_offer(world, index, &facts, u, v) else {
-        return Outcome::Skipped;
+    let offer = match form_offer(world, index, &facts, u, v) {
+        None => return Outcome::Skipped,
+        Some(Ok(offer)) => offer,
+        Some(Err(e)) => {
+            return Outcome::Failed(
+                index,
+                format!("a form the screen shows refused good words: {e}"),
+            );
+        }
     };
     match run(world, index, repo, &facts, &offer) {
         Ok(_) => Outcome::Done(index),
@@ -252,14 +320,24 @@ pub fn canopy_undo(world: &mut World, index: usize, repo: &Path, u: f64, v: f64)
         .into_iter()
         .filter(|o| o.undo(&probe).is_some())
         .collect();
-    candidates.extend(form_offer(world, index, &facts, v, u).filter(|o| o.undo(&probe).is_some()));
+    candidates.extend(
+        form_offer(world, index, &facts, v, u)
+            .and_then(Result::ok)
+            .filter(|o| o.undo(&probe).is_some()),
+    );
     let Some(offer) = pick(&candidates, u).cloned() else {
         return Outcome::Skipped;
     };
     run_and_undo(world, index, repo, &facts, &offer)
 }
 
-fn run_and_undo(world: &mut World, index: usize, repo: &Path, facts: &RepoFacts, offer: &Offer) -> Outcome {
+fn run_and_undo(
+    world: &mut World,
+    index: usize,
+    repo: &Path,
+    facts: &RepoFacts,
+    offer: &Offer,
+) -> Outcome {
     let origin = world.repos[index].origin.clone();
     let print_before = Print::read(world, repo, origin.as_deref());
     let before = match run(world, index, repo, facts, offer) {
@@ -276,12 +354,18 @@ fn run_and_undo(world: &mut World, index: usize, repo: &Path, facts: &RepoFacts,
     };
     let head_after = after.status.head.commit.clone();
     if !restore.applies(&after, head_after.as_ref()) {
-        return Outcome::Failed(index, format!("the undo of {offer:?} doesn't apply right after it ran"));
+        return Outcome::Failed(
+            index,
+            format!("the undo of {offer:?} doesn't apply right after it ran"),
+        );
     }
     let undo = Offer::Undo(restore.clone());
     for step in undo.steps("") {
         if let Err(e) = git.run_with_input(repo, &step.command, step.input.as_deref()) {
-            return Outcome::Failed(index, format!("undoing {offer:?}: `{}`: {}", step.command, e.reason()));
+            return Outcome::Failed(
+                index,
+                format!("undoing {offer:?}: `{}`: {}", step.command, e.reason()),
+            );
         }
     }
     let print_after = Print::read(world, repo, origin.as_deref());
@@ -323,9 +407,15 @@ pub fn canopy_clone(world: &mut World, index: usize, repo: &Path, u: f64) -> Out
         Err(e) => return Outcome::Failed(index, format!("reading the new {folder}: {e}")),
     };
     if let Some(from) = from {
-        let points_back = facts.remotes.iter().any(|r| r.name.as_str() == "origin" && r.url == from);
+        let points_back = facts
+            .remotes
+            .iter()
+            .any(|r| r.name.as_str() == "origin" && r.url == from);
         if !points_back {
-            return Outcome::Failed(index, format!("the clone's origin isn't {from}: {:?}", facts.remotes));
+            return Outcome::Failed(
+                index,
+                format!("the clone's origin isn't {from}: {:?}", facts.remotes),
+            );
         }
     }
     Outcome::Done(index)
@@ -357,11 +447,20 @@ impl Print {
         let untracked = untracked_list
             .split('\0')
             .filter(|p| !p.is_empty())
-            .map(|p| (p.to_owned(), std::fs::read_to_string(repo.join(p)).unwrap_or_default()))
+            .map(|p| {
+                (
+                    p.to_owned(),
+                    std::fs::read_to_string(repo.join(p)).unwrap_or_default(),
+                )
+            })
             .collect();
         Print {
             head: git(&["rev-parse", "--verify", "--quiet", "HEAD"]),
-            branches: git(&["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"]),
+            branches: git(&[
+                "for-each-ref",
+                "--format=%(refname) %(objectname)",
+                "refs/heads",
+            ]),
             stashes: git(&["log", "-g", "--format=%H", "refs/stash"]),
             index: git(&["diff", "--cached", "--binary", "--no-renames"]),
             worktree: git(&["diff", "--binary", "--no-renames"]),
@@ -399,7 +498,14 @@ impl Print {
             origin_branches: origin
                 .and_then(|o| {
                     world
-                        .sh(o, &["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"])
+                        .sh(
+                            o,
+                            &[
+                                "for-each-ref",
+                                "--format=%(refname) %(objectname)",
+                                "refs/heads",
+                            ],
+                        )
                         .ok()
                 })
                 .unwrap_or_default(),
@@ -425,22 +531,34 @@ impl Print {
                 same("the staged changes", &self.index, &after.index),
                 same("the unstaged changes", &self.worktree, &after.worktree),
             ],
-            Restore::ApplySaved { .. } => vec![
+            Restore::ApplySaved { .. } | Restore::RestorePaths { .. } => vec![
                 same("the staged changes", &self.index, &after.index),
                 same("the unstaged changes", &self.worktree, &after.worktree),
                 same("the untracked files", &self.untracked, &after.untracked),
             ],
             Restore::ReapplyPatch { .. } => {
-                vec![same("the unstaged changes", &self.worktree, &after.worktree)]
+                vec![same(
+                    "the unstaged changes",
+                    &self.worktree,
+                    &after.worktree,
+                )]
             }
             Restore::PushBranch { .. } => {
-                vec![same("the remote's branches", &self.origin_branches, &after.origin_branches)]
+                vec![same(
+                    "the remote's branches",
+                    &self.origin_branches,
+                    &after.origin_branches,
+                )]
             }
             Restore::CreateTag { .. } => vec![same("the tags", &self.tags, &after.tags)],
-            Restore::AddRemote { .. } | Restore::SetRemoteUrl { .. } | Restore::RenameRemote { .. } => {
+            Restore::AddRemote { .. }
+            | Restore::SetRemoteUrl { .. }
+            | Restore::RenameRemote { .. } => {
                 vec![same("the remotes", &self.remotes, &after.remotes)]
             }
-            Restore::AddWorktree { .. } => vec![same("the worktrees", &self.worktrees, &after.worktrees)],
+            Restore::AddWorktree { .. } => {
+                vec![same("the worktrees", &self.worktrees, &after.worktrees)]
+            }
         };
         checks.into_iter().flatten().next()
     }

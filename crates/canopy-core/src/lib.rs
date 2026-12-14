@@ -18,15 +18,15 @@ pub mod prelude {
         last_activity, needs_attention, scan_step,
     };
     pub use crate::jobs::{
-        ActivityEntry, JobEffect, JobEvent, JobId, JobState, JournalEntry, OUTPUT_LIMIT, Exit,
+        ActivityEntry, Exit, JobEffect, JobEvent, JobId, JobState, JournalEntry, OUTPUT_LIMIT,
         Queued, cap_output, day_expired, keep_in_journal, next_to_start, undoable,
     };
     pub use crate::offers::{
-        Before, FormError, Offer, ResetMode, Restore, Step, UNDO_REFS, add_remote, amend,
+        Before, Form, FormError, Offer, ResetMode, Restore, Step, UNDO_REFS, add_remote, amend,
         branch_from, branch_offers, change_offers, clone_folder_for, clone_repo, commit_offers,
-        create_tag, file_offers, hunk_offer, init_repo, operation_offers, remote_branch_offers,
-        remote_offers, rename_branch, rename_remote, set_remote_url, stash_changes, stash_offers,
-        tag_offers, worktree_offers, worktree_path,
+        create_tag, file_offers, form_open, hunk_offer, init_repo, operation_offers,
+        remote_branch_offers, remote_offers, rename_branch, rename_remote, set_remote_url,
+        stash_changes, stash_offers, tag_offers, worktree_offers, worktree_path,
     };
     pub use crate::repo::{
         ChangedFile, Changes, Counts, Operation, Reading, ReadingEffect, ReadingEvent, RepoState,

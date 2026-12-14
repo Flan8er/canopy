@@ -214,7 +214,24 @@ impl Shell {
         if let Some(work) = self.work() {
             work.notice = None;
         }
-        let done = format!("Undone: {}", entry.done);
+        // Moving the branch back keeps every edit but may unstage it (`Restore::MoveHead`): say so
+        // when there's something staged to lose its staging.
+        let staged = self
+            .fleet
+            .read(cx)
+            .repos
+            .get(&entry.repo)
+            .and_then(|e| e.reading.snapshot())
+            .is_some_and(|s| !changes(&s.facts.status).staged.is_empty());
+        let unstages = matches!(entry.restore, Restore::MoveHead { saved: None, .. }) && staged;
+        let done = if unstages {
+            format!(
+                "Undone: {}. Your staged edits are kept, now unstaged.",
+                entry.done
+            )
+        } else {
+            format!("Undone: {}", entry.done)
+        };
         self.submit_offer_saying(entry.repo, path, Offer::Undo(entry.restore), done, cx);
     }
 
@@ -1253,11 +1270,16 @@ impl Shell {
         let stage_all = small_action("stage-all", "Stage all", Box::new(|s, cx| s.stage_all(cx)));
         let toolbar: Vec<AnyElement> = change_offers(facts)
             .into_iter()
-            .map(|offer| match offer {
-                Offer::StashChanges { .. } => {
-                    form_button("stash-form", "Stash…", FormKind::StashChanges, &this, cx)
-                }
-                other => offer_buttons(vec![other], &this, "changes", cx).remove(0),
+            .filter_map(|offer| match offer {
+                Offer::StashChanges { .. } => form_button(
+                    "stash-form",
+                    "Stash…",
+                    FormKind::StashChanges,
+                    facts,
+                    &this,
+                    cx,
+                ),
+                other => offer_buttons(vec![other], &this, "changes", cx).pop(),
             })
             .collect();
         let toolbar = (!toolbar.is_empty()).then(|| {
@@ -1297,7 +1319,7 @@ impl Shell {
                 },
             )
         };
-        let amend_switch = (!first_commit).then(|| {
+        let amend_switch = form_open(Form::Amend, facts).is_ok().then(|| {
             let this = this.clone();
             div()
                 .flex()
@@ -1527,7 +1549,6 @@ impl Shell {
                             .children(entry.refs.iter().map(|r| badge(r.clone(), Tone::Idle, cx))),
                     )
                     .child({
-                        let busy = operation(&facts.markers).is_some();
                         div()
                             .flex()
                             .flex_wrap()
@@ -1539,19 +1560,19 @@ impl Shell {
                                 "commit",
                                 cx,
                             ))
-                            .when(!busy, |d| {
-                                d.child(form_button(
-                                    "branch-from",
-                                    "Branch from here…",
-                                    FormKind::BranchFrom(entry.id.clone()),
-                                    &this,
-                                    cx,
-                                ))
-                            })
-                            .child(form_button(
+                            .children(form_button(
+                                "branch-from",
+                                "Branch from here…",
+                                FormKind::BranchFrom(entry.id.clone()),
+                                facts,
+                                &this,
+                                cx,
+                            ))
+                            .children(form_button(
                                 "tag-commit",
                                 "Tag…",
                                 FormKind::CreateTag(entry.id.clone()),
+                                facts,
                                 &this,
                                 cx,
                             ))
