@@ -7,6 +7,8 @@
 
 pub mod actions;
 pub mod invariants;
+pub mod jobs;
+pub mod offers;
 pub mod oracle;
 pub mod rng;
 pub mod samples;

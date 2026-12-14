@@ -190,3 +190,89 @@ pub fn switch(
         })
         .child(div().size(px(14.)).rounded_full().bg(gpui::white()))
 }
+
+/// A tooltip: a line of text.
+struct Tip(SharedString);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        div()
+            .px_2()
+            .py_1()
+            .rounded(px(2.))
+            .bg(t.text)
+            .text_color(t.surface)
+            .text_xs()
+            .child(self.0.clone())
+    }
+}
+
+/// A square button with only an icon; its words show on hover.
+pub fn icon_only(
+    id: impl Into<ElementId>,
+    icon_kind: Icon,
+    tip: impl Into<SharedString>,
+    cx: &App,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let t = theme(cx);
+    let hover = t.hover;
+    let tip: SharedString = tip.into();
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(30.))
+        .rounded(px(2.))
+        .border_1()
+        .border_color(t.border)
+        .bg(t.surface)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+        .on_click(on_click)
+        .child(icon(icon_kind).text_color(t.text_muted))
+}
+
+/// Text that copies itself when clicked: commit hashes, paths, URLs, commands. A copy icon shows
+/// on hover, and the tooltip says so.
+pub fn copyable(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    let t = theme(cx);
+    let text: SharedString = text.into();
+    let copy = text.clone();
+    let group: SharedString = SharedString::from(format!("copy-{text}"));
+    div()
+        .id(id)
+        .group(group.clone())
+        .flex()
+        .items_center()
+        .gap_1()
+        .min_w_0()
+        .font_family(MONO)
+        .cursor_pointer()
+        .tooltip(|_, cx| cx.new(|_| Tip("Click to copy".into())).into())
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.to_string()));
+        })
+        .child(div().min_w_0().truncate().child(text))
+        .child(
+            div()
+                .opacity(0.)
+                .group_hover(group, |s| s.opacity(1.))
+                .child(icon(Icon::Copy).size(px(12.)).text_color(t.text_faint)),
+        )
+}
+
+/// A small Copy button for a block of text (a diff, a command's output).
+pub fn copy_button(id: impl Into<ElementId>, text: String, cx: &App) -> Stateful<Div> {
+    icon_button(id, Icon::Copy, "Copy", cx, move |_, _, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+    })
+}

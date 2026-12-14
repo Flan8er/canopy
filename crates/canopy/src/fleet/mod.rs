@@ -6,4 +6,4 @@ mod scan;
 mod store;
 mod watch;
 
-pub use store::{FetchState, Fleet, RepoEntry};
+pub use store::{Fleet, RepoEntry};

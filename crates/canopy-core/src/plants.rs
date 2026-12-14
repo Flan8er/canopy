@@ -17,16 +17,28 @@ pub enum Plant {
     BothSidesListedOnce,
     /// Pull (fast-forward only) is offered on a diverged branch, where it can't work.
     PullOfferedWhenDiverged,
+    /// Undoing a hard reset moves the branch back but forgets to put the saved changes back.
+    UndoSkipsSavedChanges,
+    /// Force push is offered on a protected branch.
+    ForcePushOnProtected,
+    /// Discarding leaves untracked files behind (the stash skips them).
+    DiscardLeavesUntracked,
+    /// The job queue starts a repository's next job while one is still running there.
+    QueueStartsTwo,
 }
 
 impl Plant {
-    pub const ALL: [Plant; 6] = [
+    pub const ALL: [Plant; 10] = [
         Plant::UntrackedNotCounted,
         Plant::AheadBehindSwapped,
         Plant::BisectIgnored,
         Plant::GoneLooksUpToDate,
         Plant::BothSidesListedOnce,
         Plant::PullOfferedWhenDiverged,
+        Plant::UndoSkipsSavedChanges,
+        Plant::ForcePushOnProtected,
+        Plant::DiscardLeavesUntracked,
+        Plant::QueueStartsTwo,
     ];
 }
 

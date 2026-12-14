@@ -20,6 +20,12 @@ pub struct Oracle {
     pub branches: Vec<(String, Sync)>,
     pub stashes: u32,
     pub has_remote: bool,
+    /// Each remote's name and fetch URL, from `git config`.
+    pub remotes: Vec<(String, String)>,
+    /// `git branch -r`, without the `origin/HEAD` alias.
+    pub remote_branches: Vec<String>,
+    /// `git tag`.
+    pub tags: Vec<String>,
     pub detached: bool,
 }
 
@@ -131,6 +137,23 @@ pub fn read(world: &World, repo: &Path) -> Oracle {
         .map(|n| n.trim().parse().unwrap())
         .unwrap_or(0);
     o.has_remote = !world.ok(repo, &["remote"]).trim().is_empty();
+    for name in world.ok(repo, &["remote"]).lines().filter(|l| !l.is_empty()) {
+        let url = world
+            .sh(repo, &["config", "--get", &format!("remote.{name}.url")])
+            .unwrap_or_default();
+        o.remotes.push((name.to_owned(), url.trim().to_owned()));
+    }
+    // Full names: the short form of `refs/remotes/origin/HEAD` is just `origin`.
+    o.remote_branches = world
+        .ok(repo, &["branch", "-r", "--format=%(refname)"])
+        .lines()
+        .filter_map(|l| l.strip_prefix("refs/remotes/"))
+        .filter(|l| !l.ends_with("/HEAD"))
+        .map(str::to_owned)
+        .collect();
+    o.remote_branches.sort();
+    o.tags = world.ok(repo, &["tag", "--list"]).lines().map(str::to_owned).collect();
+    o.tags.sort();
     o.detached = world
         .sh(repo, &["symbolic-ref", "--quiet", "HEAD"])
         .is_err()

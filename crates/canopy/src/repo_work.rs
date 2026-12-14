@@ -15,11 +15,13 @@ use gpui::{AnyElement, App, Context, Entity, FontWeight, SharedString, WeakEntit
 
 use crate::clock;
 use crate::fleet::present;
+use crate::forms::{FormKind, form_button};
 use crate::icons::{Icon, icon};
 use crate::input::{InputEvent, TextInput};
+use crate::jobs::{JobFinished, JobRequest};
 use crate::shell::Shell;
 use crate::theme::{MONO, theme};
-use crate::ui::{Tone, badge, card, icon_button, section_label};
+use crate::ui::{Tone, badge, card, copy_button, copyable, icon_button, section_label, switch};
 
 /// The most of a file's text shown as "added" for an untracked file.
 const UNTRACKED_LIMIT: usize = 200_000;
@@ -47,8 +49,8 @@ pub struct Pending {
 
 /// The working tabs' state, for the open repository.
 pub struct RepoWork {
-    key: RepoKey,
-    path: PathBuf,
+    pub key: RepoKey,
+    pub path: PathBuf,
     git: Git,
     // Changes
     selected: Option<(FilePath, Side)>,
@@ -64,11 +66,10 @@ pub struct RepoWork {
     stash_diff: Option<(CommitId, Load<Vec<FileDiff>>)>,
     // Branches
     pub new_branch: Entity<TextInput>,
+    // Changes: amending instead of committing
+    pub amend: bool,
     // Running offers
-    busy: Option<String>,
-    notice: Option<Result<String, String>>,
-    /// The last destructive offer's undo, until the repository is closed.
-    undo: Option<(String, Vec<Step>)>,
+    pub notice: Option<Result<String, String>>,
     pending: Option<Pending>,
 }
 
@@ -108,9 +109,8 @@ impl RepoWork {
             selected_stash: None,
             stash_diff: None,
             new_branch,
-            busy: None,
+            amend: false,
             notice: None,
-            undo: None,
             pending: None,
         }
     }
@@ -124,71 +124,151 @@ impl Shell {
         self.repo_work.as_mut()
     }
 
-    /// Runs steps in order (stopping at the first that fails), then reads the repository again.
-    /// On success, says `done` and keeps `undo` for the Undo button.
-    fn run_steps(
-        &mut self,
-        label: String,
-        steps: Vec<Step>,
-        done: Option<String>,
-        undo: Option<(String, Vec<Step>)>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(work) = self.work() else { return };
-        if work.busy.is_some() {
-            return;
-        }
-        work.busy = Some(label);
-        work.notice = None;
-        let (git, path, key) = (work.git.clone(), work.path.clone(), work.key.clone());
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    for step in &steps {
-                        git.run_with_input(&path, &step.command, step.input.as_deref())
-                            .map_err(|e| e.reason())?;
-                    }
-                    Ok::<(), String>(())
-                })
-                .await;
-            this.update(cx, |shell, cx| {
-                if let Some(work) = shell.work() {
-                    work.busy = None;
-                    match result {
-                        Ok(()) => {
-                            work.notice = done.map(Ok);
-                            if undo.is_some() {
-                                work.undo = undo;
-                            }
-                        }
-                        Err(reason) => work.notice = Some(Err(reason)),
-                    }
-                }
-                shell.fleet.update(cx, |fleet, cx| fleet.refresh(&key, cx));
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+    /// The open repository's facts, as last read.
+    pub fn open_facts(&self, cx: &App) -> Option<Snapshot> {
+        let key = &self.repo_work.as_ref()?.key;
+        self.fleet
+            .read(cx)
+            .repos
+            .get(key)?
+            .reading
+            .snapshot()
+            .cloned()
     }
 
+    /// Runs an offer as a job on the open repository (or, for a clone, in the root folder). What
+    /// it says when it ends is set by `job_finished`.
+    pub fn submit_offer(&mut self, offer: Offer, cx: &mut Context<Self>) {
+        let (repo, path) = if offer.runs_in_root() {
+            (RepoKey::new(""), self.fleet.read(cx).root().to_path_buf())
+        } else {
+            let Some(work) = self.repo_work.as_ref() else {
+                return;
+            };
+            (work.key.clone(), work.path.clone())
+        };
+        if let Some(work) = self.work() {
+            work.notice = None;
+        }
+        self.submit_offer_to(repo, path, offer, cx);
+    }
+
+    /// Runs an offer as a job on any repository.
+    pub fn submit_offer_to(
+        &mut self,
+        repo: RepoKey,
+        path: PathBuf,
+        offer: Offer,
+        cx: &mut Context<Self>,
+    ) {
+        let done = present::offer_done(&offer);
+        self.submit_offer_saying(repo, path, offer, done, cx);
+    }
+
+    /// Runs an offer as a job, saying `done` when it has worked.
+    fn submit_offer_saying(
+        &mut self,
+        repo: RepoKey,
+        path: PathBuf,
+        offer: Offer,
+        done: String,
+        cx: &mut Context<Self>,
+    ) {
+        let head = self
+            .fleet
+            .read(cx)
+            .repos
+            .get(&repo)
+            .and_then(|e| e.reading.snapshot())
+            .and_then(|s| s.facts.status.head.commit.clone());
+        let pin = self.jobs.read(cx).new_pin();
+        let request = JobRequest {
+            repo,
+            path,
+            title: offer.label(),
+            done,
+            steps: offer.steps(&pin),
+            before: Before {
+                head,
+                saved: None,
+                pin,
+            },
+            offer: Some(offer),
+            background: false,
+        };
+        self.jobs.update(cx, |jobs, cx| jobs.submit(request, cx));
+        cx.notify();
+    }
+
+    /// Undoes a change in any repository (from the activity drawer).
+    pub fn undo_anywhere(&mut self, entry: JournalEntry, cx: &mut Context<Self>) {
+        let Some(path) = self
+            .fleet
+            .read(cx)
+            .repos
+            .get(&entry.repo)
+            .map(|e| e.path.clone())
+        else {
+            return;
+        };
+        if let Some(work) = self.work() {
+            work.notice = None;
+        }
+        let done = format!("Undone: {}", entry.done);
+        self.submit_offer_saying(entry.repo, path, Offer::Undo(entry.restore), done, cx);
+    }
+
+    /// One git command that isn't an offer (staging, committing), as a job.
     fn change(
         &mut self,
-        label: &str,
+        title: &str,
         command: Command,
         input: Option<String>,
         done: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        self.run_steps(
-            label.to_owned(),
-            vec![Step { command, input }],
-            done,
-            None,
-            cx,
-        );
+        let Some(work) = self.repo_work.as_mut() else {
+            return;
+        };
+        work.notice = None;
+        let request = JobRequest {
+            repo: work.key.clone(),
+            path: work.path.clone(),
+            title: title.to_owned(),
+            done: done.unwrap_or_default(),
+            steps: vec![Step { command, input }],
+            offer: None,
+            before: Before::default(),
+            background: false,
+        };
+        self.jobs.update(cx, |jobs, cx| jobs.submit(request, cx));
+        cx.notify();
+    }
+
+    /// A job ended: if it's the open repository's, say how it went.
+    pub fn job_finished(&mut self, done: &JobFinished, cx: &mut Context<Self>) {
+        if done.background {
+            return;
+        }
+        if let Some(Offer::CloneRepo { folder, .. } | Offer::InitRepo { folder }) = &done.offer {
+            // Opened as soon as the rescan finds it.
+            if done.result.is_ok() {
+                self.open_when_found = Some(RepoKey::new(folder.to_string_lossy()));
+            }
+            self.dashboard_notice = Some(done.result.clone());
+            cx.notify();
+            return;
+        }
+        if let Some(work) = self.work()
+            && work.key == done.repo
+        {
+            work.notice = match &done.result {
+                Ok(text) if text.is_empty() => None,
+                Ok(text) => Some(Ok(text.clone())),
+                Err(reason) => Some(Err(reason.clone())),
+            };
+            cx.notify();
+        }
     }
 
     /// Runs an offer: destructive ones ask first (twice for a protected branch).
@@ -203,14 +283,7 @@ impl Shell {
             cx.notify();
             return;
         }
-        self.run_offer_now(offer, cx);
-    }
-
-    fn run_offer_now(&mut self, offer: Offer, cx: &mut Context<Self>) {
-        let label = format!("{}…", offer.label());
-        let done = present::offer_done(&offer);
-        let undo = offer.undo().map(|steps| (done.clone(), steps));
-        self.run_steps(label, offer.steps(), Some(done), undo, cx);
+        self.submit_offer(offer, cx);
     }
 
     pub fn confirm_pending(&mut self, cx: &mut Context<Self>) {
@@ -224,7 +297,7 @@ impl Shell {
             return;
         }
         let offer = work.pending.take().unwrap().offer;
-        self.run_offer_now(offer, cx);
+        self.submit_offer(offer, cx);
     }
 
     pub fn cancel_pending(&mut self, cx: &mut Context<Self>) {
@@ -234,17 +307,17 @@ impl Shell {
         }
     }
 
-    fn undo_last(&mut self, cx: &mut Context<Self>) {
-        let Some((what, steps)) = self.work().and_then(|w| w.undo.take()) else {
-            return;
-        };
-        self.run_steps(
-            "Undoing…".into(),
-            steps,
-            Some(format!("Undone: {what}")),
-            None,
-            cx,
-        );
+    /// The open repository's newest change that can still be undone.
+    fn latest_undo(&self, cx: &App) -> Option<JournalEntry> {
+        let key = &self.repo_work.as_ref()?.key;
+        let snapshot = self.open_facts(cx)?;
+        undoable(&self.jobs.read(cx).journal, key, &snapshot.facts)
+            .first()
+            .map(|e| (*e).clone())
+    }
+
+    pub fn undo_entry(&mut self, entry: JournalEntry, cx: &mut Context<Self>) {
+        self.undo_anywhere(entry, cx);
     }
 
     fn select_file(&mut self, file: (FilePath, Side), cx: &mut Context<Self>) {
@@ -337,7 +410,8 @@ impl Shell {
             .get(&work.key)
             .and_then(|e| e.reading.snapshot())
             .is_some_and(|s| !changes(&s.facts.status).staged.is_empty());
-        let problem = if !staged {
+        let amending = work.amend;
+        let problem = if !staged && !amending {
             Some("Stage something to commit first.")
         } else if subject.is_empty() {
             Some("Write a summary first.")
@@ -357,6 +431,27 @@ impl Shell {
             format!("{subject}\n\n{body}\n")
         };
         let (subject_input, body_input) = (work.subject.clone(), work.body.clone());
+        if amending {
+            let facts = self.open_facts(cx).map(|s| s.facts);
+            match facts.as_ref().map(|f| amend(f, &message)) {
+                Some(Ok(offer)) => {
+                    subject_input.update(cx, |i, cx| i.set_text("", cx));
+                    body_input.update(cx, |i, cx| i.set_text("", cx));
+                    if let Some(work) = self.work() {
+                        work.amend = false;
+                    }
+                    self.run_offer(offer, cx);
+                }
+                Some(Err(e)) => {
+                    if let Some(work) = self.work() {
+                        work.notice = Some(Err(e.to_string()));
+                    }
+                    cx.notify();
+                }
+                None => {}
+            }
+            return;
+        }
         subject_input.update(cx, |i, cx| i.set_text("", cx));
         body_input.update(cx, |i, cx| i.set_text("", cx));
         self.change(
@@ -366,6 +461,23 @@ impl Shell {
             Some(format!("Committed \"{subject}\"")),
             cx,
         );
+    }
+
+    /// Amending: the summary starts as the last commit's, if nothing's been typed.
+    fn set_amend(&mut self, on: bool, cx: &mut Context<Self>) {
+        let last = self
+            .open_facts(cx)
+            .and_then(|s| s.facts.head_commit.map(|c| c.subject));
+        let Some(work) = self.work() else { return };
+        work.amend = on;
+        let subject = work.subject.clone();
+        if on
+            && subject.read(cx).text().is_empty()
+            && let Some(last) = last
+        {
+            subject.update(cx, |i, cx| i.set_text(last, cx));
+        }
+        cx.notify();
     }
 
     pub fn create_branch(&mut self, cx: &mut Context<Self>) {
@@ -571,37 +683,49 @@ pub fn offer_buttons(
 }
 
 impl Shell {
-    /// What's running, what the last change said, and its Undo: shown above every tab.
+    /// What's running (with Cancel), what the last change said, and Undo for the newest change
+    /// that can still be undone: shown above every tab.
     pub fn render_notice(&self, this: &WeakEntity<Shell>, cx: &App) -> Option<AnyElement> {
         let t = theme(cx);
         let work = self.repo_work.as_ref()?;
-        let (text, color) = match (&work.busy, &work.notice) {
-            (Some(busy), _) => (busy.clone(), t.text_muted),
+        let jobs = self.jobs.read(cx);
+        let running = jobs
+            .current(&work.key)
+            .map(|j| (j.id, j.request.title.clone()));
+        let undo = self.latest_undo(cx);
+        let (text, color) = match (&running, &work.notice) {
+            (Some((_, title)), _) => (format!("{title}…"), t.text_muted),
             (None, Some(Ok(done))) => (done.clone(), t.ok),
             (None, Some(Err(reason))) => (reason.clone(), t.fail),
-            (None, None) if work.undo.is_some() => (String::new(), t.text),
-            (None, None) => return None,
+            (None, None) => (undo.as_ref()?.done.clone(), t.text_muted),
         };
-        let undo = work.undo.as_ref().map(|(what, _)| {
+        let link = |id: &'static str, label: &'static str, color, on: ShellAction| {
             let this = this.clone();
             div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .when(text.is_empty(), |d| {
-                    d.child(div().text_sm().text_color(t.text_muted).child(what.clone()))
+                .id(id)
+                .text_sm()
+                .text_color(color)
+                .cursor_pointer()
+                .on_click(move |_, _, cx| {
+                    this.update(cx, |s, cx| on(s, cx)).ok();
                 })
-                .child(
-                    div()
-                        .id("undo")
-                        .text_sm()
-                        .text_color(t.accent)
-                        .cursor_pointer()
-                        .on_click(move |_, _, cx| {
-                            this.update(cx, |s, cx| s.undo_last(cx)).ok();
-                        })
-                        .child("Undo"),
-                )
+                .child(label)
+        };
+        let cancel = running.map(|(id, _)| {
+            link(
+                "cancel-job",
+                "Cancel",
+                t.fail,
+                Box::new(move |s, cx| s.jobs.update(cx, |j, cx| j.cancel(id, cx))),
+            )
+        });
+        let undo = undo.filter(|_| cancel.is_none()).map(|entry| {
+            link(
+                "undo",
+                "Undo",
+                t.accent,
+                Box::new(move |s, cx| s.undo_entry(entry.clone(), cx)),
+            )
         });
         Some(
             div()
@@ -614,7 +738,16 @@ impl Shell {
                 .bg(t.surface)
                 .border_1()
                 .border_color(t.border)
-                .child(div().flex_1().text_sm().text_color(color).child(text))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .text_color(color)
+                        .child(text),
+                )
+                .children(cancel)
                 .children(undo)
                 .into_any_element(),
         )
@@ -716,17 +849,44 @@ fn files_view(
             Side::Untracked | Side::Conflicted => return None,
         };
         let patch = file.patch_for(i)?;
-        Some(
+        let changed = ChangedFile {
+            path: file.path.clone(),
+            side,
+            change: Change::Modified,
+        };
+        let discard = hunk_offer(&changed, patch.clone()).map(|offer| {
+            let this = this.clone();
             div()
-                .id(SharedString::from(format!("hunk-{}-{i}", file.path)))
+                .id(SharedString::from(format!(
+                    "hunk-discard-{}-{i}",
+                    file.path
+                )))
                 .text_xs()
-                .text_color(t.accent)
+                .text_color(t.fail)
                 .cursor_pointer()
                 .on_click(move |_, _, cx| {
-                    this.update(cx, |s, cx| s.apply_hunk(patch.clone(), reverse, cx))
-                        .ok();
+                    let offer = offer.clone();
+                    this.update(cx, |s, cx| s.run_offer(offer, cx)).ok();
                 })
-                .child(label)
+                .child("Discard")
+        });
+        Some(
+            div()
+                .flex()
+                .gap_3()
+                .child(
+                    div()
+                        .id(SharedString::from(format!("hunk-{}-{i}", file.path)))
+                        .text_xs()
+                        .text_color(t.accent)
+                        .cursor_pointer()
+                        .on_click(move |_, _, cx| {
+                            this.update(cx, |s, cx| s.apply_hunk(patch.clone(), reverse, cx))
+                                .ok();
+                        })
+                        .child(label),
+                )
+                .children(discard)
                 .into_any_element(),
         )
     };
@@ -1091,6 +1251,25 @@ impl Shell {
             Box::new(move |s, cx| s.unstage(staged_paths.clone(), first_commit, cx)),
         );
         let stage_all = small_action("stage-all", "Stage all", Box::new(|s, cx| s.stage_all(cx)));
+        let toolbar: Vec<AnyElement> = change_offers(facts)
+            .into_iter()
+            .map(|offer| match offer {
+                Offer::StashChanges { .. } => {
+                    form_button("stash-form", "Stash…", FormKind::StashChanges, &this, cx)
+                }
+                other => offer_buttons(vec![other], &this, "changes", cx).remove(0),
+            })
+            .collect();
+        let toolbar = (!toolbar.is_empty()).then(|| {
+            div()
+                .flex()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .border_b_1()
+                .border_color(t.border)
+                .children(toolbar)
+        });
         let list = div()
             .id("changes-list")
             .flex_1()
@@ -1101,18 +1280,36 @@ impl Shell {
             .children(group("Changes", &groups.unstaged, Some(stage_all)))
             .children(group("Untracked", &groups.untracked, None));
 
+        let amending = work.amend;
         let commit_button = {
             let this = this.clone();
             icon_button(
                 "commit",
                 Icon::Commit,
-                format!("Commit {} staged", groups.staged.len()),
+                if amending {
+                    "Amend last commit".to_owned()
+                } else {
+                    format!("Commit {} staged", groups.staged.len())
+                },
                 cx,
                 move |_, _, cx| {
                     this.update(cx, |s, cx| s.commit(cx)).ok();
                 },
             )
         };
+        let amend_switch = (!first_commit).then(|| {
+            let this = this.clone();
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_xs()
+                .text_color(t.text_muted)
+                .child("Amend last commit")
+                .child(switch("amend", amending, false, cx, move |on, _, cx| {
+                    this.update(cx, |s, cx| s.set_amend(on, cx)).ok();
+                }))
+        });
         let commit_box = div()
             .flex()
             .flex_col()
@@ -1122,11 +1319,13 @@ impl Shell {
             .border_color(t.border)
             .child(work.subject.clone())
             .child(work.body.clone())
+            .children(amend_switch)
             .child(commit_button);
         let left = card(cx)
             .w(px(360.))
             .flex_shrink_0()
             .h_full()
+            .children(toolbar)
             .child(list)
             .child(commit_box);
 
@@ -1138,13 +1337,13 @@ impl Shell {
                     .items_center()
                     .gap_2()
                     .child(icon(Icon::Diff).text_color(t.text_faint))
-                    .child(
-                        div()
-                            .font_family(MONO)
-                            .text_sm()
-                            .truncate()
-                            .child(path.to_string()),
-                    )
+                    .child(copyable("diff-path", path.to_string(), cx).text_sm())
+                    .children(match load {
+                        Load::Loaded(files) if !files.is_empty() => {
+                            Some(copy_button("copy-diff", patch_text(files), cx))
+                        }
+                        _ => None,
+                    })
                     .child(badge(
                         match side {
                             Side::Staged => "staged",
@@ -1155,6 +1354,14 @@ impl Shell {
                         Tone::Idle,
                         cx,
                     ))
+                    .child(div().flex_1())
+                    .children(
+                        groups
+                            .all()
+                            .find(|f| &f.path == path && f.side == *side)
+                            .map(|f| offer_buttons(file_offers(facts, f), &this, "file", cx))
+                            .unwrap_or_default(),
+                    )
                     .into_any_element();
                 let side = *side;
                 let body = load_view(Some(load), cx, |files| {
@@ -1314,17 +1521,41 @@ impl Shell {
                             .gap_2()
                             .text_xs()
                             .text_color(t.text_faint)
-                            .child(div().font_family(MONO).child(entry.id.to_string()))
+                            .child(copyable("commit-id", entry.id.to_string(), cx))
                             .child(entry.author.clone())
                             .child(present::ago(entry.committed, now))
                             .children(entry.refs.iter().map(|r| badge(r.clone(), Tone::Idle, cx))),
                     )
-                    .child(div().flex().flex_wrap().gap_2().children(offer_buttons(
-                        commit_offers(facts, entry),
-                        &this,
-                        "commit",
-                        cx,
-                    )))
+                    .child({
+                        let busy = operation(&facts.markers).is_some();
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .children(offer_buttons(
+                                commit_offers(facts, entry),
+                                &this,
+                                "commit",
+                                cx,
+                            ))
+                            .when(!busy, |d| {
+                                d.child(form_button(
+                                    "branch-from",
+                                    "Branch from here…",
+                                    FormKind::BranchFrom(entry.id.clone()),
+                                    &this,
+                                    cx,
+                                ))
+                            })
+                            .child(form_button(
+                                "tag-commit",
+                                "Tag…",
+                                FormKind::CreateTag(entry.id.clone()),
+                                &this,
+                                cx,
+                            ))
+                    })
                     .into_any_element();
                 let load = work
                     .commit_diff
@@ -1578,4 +1809,18 @@ fn load_diff(
             }])
         }
     }
+}
+
+/// A diff as git printed it, for copying.
+fn patch_text(files: &[FileDiff]) -> String {
+    files
+        .iter()
+        .map(|f| {
+            format!(
+                "{}{}",
+                f.header,
+                f.hunks.iter().map(|h| h.raw.as_str()).collect::<String>()
+            )
+        })
+        .collect()
 }

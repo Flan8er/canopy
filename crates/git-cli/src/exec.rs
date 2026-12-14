@@ -4,6 +4,8 @@ use std::fmt;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::command::{Access, Command};
@@ -33,6 +35,8 @@ pub enum GitError {
     Locked { argv: Vec<String>, stderr: String },
     /// Git didn't finish in time and was stopped.
     TimedOut { argv: Vec<String>, after: Duration },
+    /// Someone asked for it to stop, and it was.
+    Stopped { argv: Vec<String> },
     /// Git's output wasn't in the shape its parser expects.
     Output(OutputError),
 }
@@ -81,6 +85,7 @@ impl fmt::Display for GitError {
                 argv.join(" "),
                 after.as_secs()
             ),
+            GitError::Stopped { argv } => write!(f, "`git {}` was cancelled", argv.join(" ")),
             GitError::Output(e) => e.fmt(f),
         }
     }
@@ -102,8 +107,41 @@ impl From<OutputError> for GitError {
     }
 }
 
+/// Asks a running command to stop. Clones share the request.
+#[derive(Debug, Clone, Default)]
+pub struct Stop(Arc<AtomicBool>);
+
+impl Stop {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn stop(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+    pub fn is_stopped(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
 /// Runs git commands in a repository. The app uses [`Git`]; tests can use anything else.
 pub trait Runner: Send + Sync {
+    /// Runs a command, as [`Runner::run_with_input`], stopping it if `stop` is asked. A runner that
+    /// can't stop a command lets it finish.
+    fn run_stoppable(
+        &self,
+        repo: &Path,
+        command: &Command,
+        input: Option<&str>,
+        stop: &Stop,
+    ) -> Result<Output, GitError> {
+        if stop.is_stopped() {
+            return Err(GitError::Stopped {
+                argv: command.argv(),
+            });
+        }
+        self.run_with_input(repo, command, input)
+    }
+
     /// Runs a command, giving it `input` on stdin (a patch, a commit message) when there is one.
     fn run_with_input(
         &self,
@@ -223,6 +261,16 @@ impl Runner for Git {
         command: &Command,
         input: Option<&str>,
     ) -> Result<Output, GitError> {
+        self.run_stoppable(repo, command, input, &Stop::new())
+    }
+
+    fn run_stoppable(
+        &self,
+        repo: &Path,
+        command: &Command,
+        input: Option<&str>,
+        stop: &Stop,
+    ) -> Result<Output, GitError> {
         let argv = self.full_argv(repo, command);
         let mut child = self.spawn(&argv, input.is_some())?;
         if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
@@ -243,6 +291,13 @@ impl Runner for Git {
                 source,
             })? {
                 break status;
+            }
+            if stop.is_stopped() {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(GitError::Stopped {
+                    argv: command.argv(),
+                });
             }
             if self.timeout.is_some_and(|limit| started.elapsed() > limit) {
                 let _ = child.kill();

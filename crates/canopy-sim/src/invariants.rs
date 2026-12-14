@@ -96,6 +96,7 @@ pub fn check(world: &World, repo: &Path) -> Result<Seen, Broken> {
     }
 
     check_attention(&facts, &truth)?;
+    check_refs(&facts, &truth)?;
     check_offers(&facts, &truth)?;
     check_changes(world, repo, &facts, &truth)?;
 
@@ -151,6 +152,36 @@ fn check_attention(facts: &RepoFacts, truth: &Oracle) -> Result<(), Broken> {
     Ok(())
 }
 
+/// The remotes (with their URLs), the remote branches and the tags are exactly git's.
+fn check_refs(facts: &RepoFacts, truth: &Oracle) -> Result<(), Broken> {
+    let remotes: Vec<(String, String)> = facts
+        .remotes
+        .iter()
+        .map(|r| (r.name.to_string(), r.url.clone()))
+        .collect();
+    if remotes != truth.remotes {
+        broken("the remotes and their URLs match git's", (remotes, &truth.remotes))?;
+    }
+    let mut remote_branches: Vec<String> = facts
+        .remote_branches
+        .iter()
+        .map(|b| format!("{}/{}", b.remote, b.name))
+        .collect();
+    remote_branches.sort();
+    if remote_branches != truth.remote_branches {
+        broken(
+            "the branches on the remotes match git's",
+            (remote_branches, &truth.remote_branches),
+        )?;
+    }
+    let mut tags: Vec<String> = facts.tags.iter().map(|t| t.name.to_string()).collect();
+    tags.sort();
+    if tags != truth.tags {
+        broken("the tags match git's", (tags, &truth.tags))?;
+    }
+    Ok(())
+}
+
 /// Pull and Push are offered only when git's own counts say they would do something and succeed:
 /// Pull (fast-forward only) when the branch is behind and not ahead, Push when it's ahead and not
 /// behind, or when it has no upstream yet. Checked on every branch after every step, so it doesn't
@@ -177,11 +208,13 @@ fn check_offers(facts: &RepoFacts, truth: &Oracle) -> Result<(), Broken> {
                 ) => *s == Sync::NoUpstream,
                 (Offer::Push { .. }, Sync::Counts { ahead, behind }) => *ahead > 0 && *behind == 0,
                 (Offer::Push { .. }, _) => false,
+                // Never replace a protected branch's commits on the remote.
+                (Offer::ForcePush { branch, .. }, _) => !is_protected(&settings, &key, branch),
                 _ => true,
             };
             if !fits {
                 broken(
-                    "pull and push are offered only when git says they would work",
+                    "pull and push are offered only when git says they would work, and force push never on a protected branch",
                     (branch.name.as_str(), offer.label(), sync),
                 )?;
             }

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::commands::*;
 use crate::exec::{GitError, Runner};
-use crate::types::{RemoteName, Timestamp};
+use crate::types::Timestamp;
 
 /// The facts about one repository at one moment.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,7 +18,10 @@ pub struct RepoFacts {
     pub branches: Vec<BranchRef>,
     pub stashes: Vec<Stash>,
     pub worktrees: Vec<Worktree>,
-    pub remotes: Vec<RemoteName>,
+    pub remotes: Vec<Remote>,
+    /// Branches on the remotes, as of the last fetch.
+    pub remote_branches: Vec<RemoteBranch>,
+    pub tags: Vec<Tag>,
     /// The commit HEAD points at. `None` before the first commit.
     pub head_commit: Option<CommitSummary>,
     pub markers: Markers,
@@ -94,6 +97,8 @@ pub fn read_repo<R: Runner>(git: &R, path: &Path) -> Result<RepoFacts, GitError>
         stashes: git.read(top, StashList::default())?,
         worktrees: git.read(top, WorktreeList::default())?,
         remotes: git.read(top, RemoteList::default())?,
+        remote_branches: git.read(top, RemoteBranchList::default())?,
+        tags: git.read(top, TagList::default())?,
         head_commit,
         markers: Markers::read(&dirs.git_dir),
         last_fetch: modified(&dirs.common_dir.join("FETCH_HEAD")),

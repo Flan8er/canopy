@@ -68,6 +68,21 @@ icons! {
     UpstreamGone = "link-break",
     Warning = "warning",
     Worktrees = "tree-structure",
+    Hidden = "eye-slash",
+    Shown = "eye",
+    Trash = "trash",
+    Tag = "tag",
+    Editor = "code",
+    Clone = "download-simple",
+    Undo = "arrow-counter-clockwise",
+    Clear = "broom",
+    Copy = "copy",
+    Activity = "list-bullets",
+    NewRepo = "folder-plus",
+    Remote = "link",
+    GitHub = "github-logo",
+    CaretUp = "caret-up",
+    Cancel = "stop-circle",
 }
 
 /// The app's assets: the icons. (The fonts are loaded separately, in `theme`.)

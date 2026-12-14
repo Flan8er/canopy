@@ -1,0 +1,21 @@
+{
+  "seed": 1,
+  "rule": "the branches on the remotes match git's",
+  "message": "the branches on the remotes match git's (([\"origin/main\"], [\"origin\", \"origin/main\"]))",
+  "trace": [
+    "FinishedFeature:done:0"
+  ],
+  "actions": [
+    {
+      "kind": "FinishedFeature",
+      "u": [
+        0.02177398777429551,
+        0.6184836285598949,
+        0.6370444427861438,
+        0.06656561978873621,
+        0.3258540692260541,
+        0.8606794488386321
+      ]
+    }
+  ]
+}

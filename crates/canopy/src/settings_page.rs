@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use canopy_core::prelude::*;
 use gpui::prelude::*;
-use gpui::{App, Context, Entity, FontWeight, PathPromptOptions, Window, div, px};
+use gpui::{App, Context, Entity, FontWeight, PathPromptOptions, SharedString, Window, div, px};
 
 use crate::icons::{Icon, icon};
 use crate::input::{InputEvent, TextInput};
@@ -28,6 +28,9 @@ pub struct SettingsForm {
     hidden: Entity<TextInput>,
     interval: Entity<TextInput>,
     protected: Entity<TextInput>,
+    editor: Entity<TextInput>,
+    terminal: Entity<TextInput>,
+    keep_days: Entity<TextInput>,
     /// Each field's problem, by field, when its text isn't a valid value.
     errors: BTreeMap<&'static str, String>,
     /// Bumped on every edit; a pending commit only runs if nothing was typed since.
@@ -65,6 +68,9 @@ impl SettingsForm {
             hidden: field(cx, list(&settings.hidden), true),
             interval: field(cx, settings.fetch_every_minutes.to_string(), true),
             protected: field(cx, list(&settings.protected_branches), true),
+            editor: field(cx, settings.editor.clone(), true),
+            terminal: field(cx, settings.terminal.clone(), true),
+            keep_days: field(cx, settings.activity_days.to_string(), true),
             errors: BTreeMap::new(),
             edits: 0,
         }
@@ -95,6 +101,17 @@ impl SettingsForm {
                     .insert("interval", "A whole number of minutes, at least 1.".into());
             }
         }
+        match text(&self.keep_days).parse::<u32>() {
+            Ok(n) if n <= 3650 => new.activity_days = n,
+            _ => {
+                self.errors.insert(
+                    "keep_days",
+                    "A whole number of days (0 keeps only today's).".into(),
+                );
+            }
+        }
+        new.editor = text(&self.editor);
+        new.terminal = text(&self.terminal);
         new.skip = parse_list(&text(&self.skip));
         new.hidden = parse_list(&text(&self.hidden));
         new.protected_branches = parse_list(&text(&self.protected));
@@ -291,6 +308,13 @@ impl Shell {
                     None,
                     cx,
                 ),
+                row(
+                    "Hidden on their own page",
+                    Some("Repositories whose own switch hides them."),
+                    self_hidden(&this, &settings, cx),
+                    None,
+                    cx,
+                ),
             ],
             cx,
         );
@@ -335,6 +359,64 @@ impl Shell {
             cx,
         );
 
+        let clear = {
+            let this = this.clone();
+            icon_button(
+                "clear-activity",
+                Icon::Clear,
+                "Clear the log now",
+                cx,
+                move |_, _, cx| {
+                    this.update(cx, |s, cx| s.jobs.update(cx, |j, cx| j.clear_activity(cx)))
+                        .ok();
+                },
+            )
+        };
+        let opening = section(
+            "Opening",
+            vec![
+                row(
+                    "Editor",
+                    Some("The command that opens a folder: zed, code, subl."),
+                    form.editor.clone(),
+                    None,
+                    cx,
+                ),
+                row(
+                    "Terminal",
+                    Some(if cfg!(target_os = "macos") {
+                        "The app: Terminal, iTerm, Ghostty."
+                    } else if cfg!(windows) {
+                        "wt (Windows Terminal) or a program to start in the folder."
+                    } else {
+                        "The command: x-terminal-emulator, gnome-terminal, konsole."
+                    }),
+                    form.terminal.clone(),
+                    None,
+                    cx,
+                ),
+            ],
+            cx,
+        );
+        let activity = section(
+            "Activity",
+            vec![row(
+                "Keep",
+                Some("Days the command log and undo are kept on this computer."),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().w(px(80.)).child(form.keep_days.clone()))
+                    .child(div().text_sm().text_color(t.text_muted).child("days"))
+                    .child(div().flex_1())
+                    .child(clear),
+                field_error("keep_days"),
+                cx,
+            )],
+            cx,
+        );
+
         div()
             .flex()
             .flex_col()
@@ -366,11 +448,61 @@ impl Shell {
                             })
                             .child(repositories)
                             .child(fetching)
-                            .child(safety),
+                            .child(safety)
+                            .child(opening)
+                            .child(activity),
                     ),
             )
             .into_any_element()
     }
+}
+
+/// The repositories hidden by their own switch, each with a way to show it again. (Hidden by a
+/// pattern is undone by editing the pattern above.)
+fn self_hidden(this: &gpui::WeakEntity<Shell>, settings: &Settings, cx: &App) -> gpui::AnyElement {
+    let t = theme(cx);
+    let keys: Vec<RepoKey> = settings
+        .repos
+        .iter()
+        .filter(|(_, own)| own.hidden)
+        .map(|(k, _)| k.clone())
+        .collect();
+    if keys.is_empty() {
+        return div()
+            .text_sm()
+            .text_color(t.text_faint)
+            .child("None")
+            .into_any_element();
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .children(keys.into_iter().map(|key| {
+            let this = this.clone();
+            let id = SharedString::from(format!("unhide-{key}"));
+            let label = key.to_string();
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(MONO)
+                        .text_sm()
+                        .child(label),
+                )
+                .child(icon_button(id, Icon::Shown, "Show", cx, move |_, _, cx| {
+                    this.update(cx, |s, cx| {
+                        s.change_repo(&key, |own| own.hidden = false, cx)
+                    })
+                    .ok();
+                }))
+        }))
+        .into_any_element()
 }
 
 fn section(title: &'static str, rows: Vec<gpui::AnyElement>, cx: &App) -> impl IntoElement {
@@ -438,4 +570,42 @@ fn row(
                 }),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use canopy_core::prelude::INHERITED;
+
+    const REPO_PAGE: &str = include_str!("repo_page.rs");
+    const DASHBOARD: &str = include_str!("dashboard.rs");
+    const SETTINGS_PAGE: &str = include_str!("settings_page.rs");
+
+    /// Every setting a repository can have of its own is changed by a control on its page, in
+    /// both directions (a switch, or a field that can be emptied). RULES.md OWN-7.
+    #[test]
+    fn every_repo_setting_has_a_control() {
+        for setting in INHERITED {
+            let assigned = format!("own.{} =", setting.name);
+            assert!(
+                REPO_PAGE.contains(&assigned),
+                "the repository page has no control for `{}`",
+                setting.name
+            );
+        }
+    }
+
+    /// Hiding a repository takes it off the dashboard, and with it the page its switch is on. So
+    /// the dashboard must still list hidden repositories on request, and Settings must be able to
+    /// show one again: hiding is never a one-way door.
+    #[test]
+    fn a_hidden_repository_can_be_shown_again() {
+        assert!(
+            DASHBOARD.contains(".hidden()"),
+            "the dashboard never lists hidden repositories, so their pages can't be reached"
+        );
+        assert!(
+            SETTINGS_PAGE.contains(&["own.hidden", " = false"].concat()),
+            "Settings has no way to show a repository hidden by its own switch"
+        );
+    }
 }

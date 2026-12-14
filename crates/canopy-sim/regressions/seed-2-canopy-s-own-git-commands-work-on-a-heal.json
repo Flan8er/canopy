@@ -1,0 +1,33 @@
+{
+  "seed": 2,
+  "rule": "Canopy's own git commands work on a healthy repository",
+  "message": "Canopy's own git commands work on a healthy repository (offered RenameBranch { from: BranchName(\"side1\"), to: BranchName(\"renamed-sim2\") }, git refused `git branch --move side1 renamed-sim2`: fatal: branch refs/heads/side1 is being rebased at /tmp/canopy-sim-2-2676-31/root/repo1)",
+  "trace": [
+    "Collide:refused:1",
+    "CanopyForm:failed:1"
+  ],
+  "actions": [
+    {
+      "kind": "Collide",
+      "u": [
+        0.4999302917743791,
+        0.64173325258842,
+        0.325786696803538,
+        0.022090658191757262,
+        0.06948835873815096,
+        0.29059907478739755
+      ]
+    },
+    {
+      "kind": "CanopyForm",
+      "u": [
+        0.2863093238490728,
+        0.040160736570281075,
+        0.7490849922787529,
+        0.5305483801648622,
+        0.21418282342938377,
+        0.04423165730868872
+      ]
+    }
+  ]
+}

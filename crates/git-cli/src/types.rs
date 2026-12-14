@@ -42,6 +42,14 @@ newtype! {
     Revision: is_revision;
     /// A path inside a repository, relative to its top folder, with `/` separators.
     FilePath: is_file_path;
+    /// A tag name without `refs/tags/`, e.g. `v1.2.0`.
+    TagName: is_branch_name;
+}
+
+impl From<TagName> for Revision {
+    fn from(name: TagName) -> Self {
+        Revision::new(name.as_str())
+    }
 }
 
 impl CommitId {
@@ -108,6 +116,7 @@ fn is_file_path(s: &str) -> bool {
 
 /// A moment, as git records it: whole seconds since 1970-01-01 UTC.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(transparent))]
 pub struct Timestamp(pub i64);
 
 impl Timestamp {

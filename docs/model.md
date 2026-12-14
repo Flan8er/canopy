@@ -11,7 +11,12 @@ Daily use without the terminal (phases 1 to 3):
 1. **Fleet view.** Every repo under the root folder, and what needs attention in each.
 2. **Repo view.** History, diffs, staging (files and hunks), committing.
 3. **Branches, stashes, worktrees and sync.** Create, switch, merge, delete; stash and apply;
-   fetch, pull, push. Destructive commands can be undone.
+   fetch, pull, push. Destructive commands can be undone. Also the day-to-day rest: clone, new
+   repository, remotes; discard, amend, take a side in a conflict; rename, rebase, track a remote
+   branch; force push with lease; reset; tags; worktrees; open in editor, terminal, folder, web.
+   Every command runs as a job, in the activity log.
+
+All three are built.
 
 Later: interactive rebase, bisect, the reflog as a general undo, and GitHub PR and CI status.
 
@@ -22,8 +27,9 @@ branches, commits or statuses. Canopy owns only what git has no place for:
 
 ```
 Settings (Canopy)            the root folder, folders to skip, per-repo choices   → config.json
-Undo journal (Canopy)        where refs pointed before each destructive command     → journal/
-Activity (Canopy, memory)    the commands Canopy ran this session, with their output
+Undo journal (Canopy)        how to undo each change, kept N days                  → data/journal.json
+ └─ pins (git)               what an undo needs from git, kept under refs/canopy/undo/<id>
+Activity log (Canopy)        every command Canopy ran, its exit and output, N days → data/activity/
 
 Fleet                        the repos under the root folder                       (derived: a scan)
  └─ Repo                     one repository                                         (git: its .git)
@@ -98,30 +104,47 @@ These are records of something Canopy is doing; there are no facts to work them 
 | Reading | a file event | Reading, marked stale again | read again when this one ends |
 | any | the repo's folder disappears | Gone | — |
 
-Phase 1 has one interim piece: a repository's fetch is a small `FetchState` (idle, running,
-failed) in the app's store. It becomes a job, below, with phase 3.
+(Phase 1's interim `FetchState` is gone: a fetch is a job like any other, `Offer::Fetch`.)
 
 ### A command Canopy runs (a job)
 
-| From | Event | To |
-|---|---|---|
-| Queued | the repo has no other write under way | Running |
-| Running | it exits 0 | Succeeded(output) |
-| Running | it exits non-zero | Failed(error, output) |
-| Running | the user cancels | Cancelled |
-| Queued | the user cancels | Cancelled |
+`canopy_core::jobs::JobState::on`; every row is tested (`jobs/tests.rs`). A job is a list of steps
+(git commands).
 
-One write at a time per repo (git's own `index.lock` would refuse a second). Reads never take
-git's optional locks (`--no-optional-locks`), so Canopy never gets in the way of git in a terminal.
+| From | Event | To | Effect |
+|---|---|---|---|
+| Queued | Start (the repo has no running job: `next_to_start`) | Running(0) | run step 0 |
+| Queued | Cancel | Cancelled | finished |
+| Running(n) | the step exits 0, more steps | Running(n+1) | run step n+1 |
+| Running(n) | the step exits 0, the last | Succeeded | finished |
+| Running(n) | the step fails | Failed(n, why) | finished |
+| Running(n) | Cancel | Stopping(n) | stop the git process |
+| Stopping(n) | the step stops, or exits 0 | Cancelled | finished (the rest don't run) |
+| Stopping(n) | the step fails | Failed(n, why) | finished |
+| Succeeded, Failed, Cancelled | anything | unchanged | — |
+| Queued | a step event | unchanged | (none is running) |
+| Running, Stopping | Start; Stopping + Cancel | unchanged | (already started or stopping) |
+
+"Finished" means: read the repo again, write the activity log, journal the undo if there is one,
+and start the repo's next job. One job at a time per repo (git's own `index.lock` would refuse a
+second). Reads never take git's optional locks, so Canopy never gets in the way of git in a
+terminal. Jobs have no time limit; they can be cancelled.
 
 ### A destructive command, with undo
 
 | From | Event | To | Does |
 |---|---|---|---|
-| — | the user asks (reset, delete branch, force push, discard, drop stash) | Confirming | show exactly what will be lost |
-| Confirming | confirmed | Running | record every ref and the stash list in the undo journal first |
-| Running | done | Done(undo available) | — |
-| Done | the user undoes | Undoing | put the refs back |
+| — | the user asks (discard, drop, delete, force push, reset hard, remove) | Confirming | say exactly what goes (twice for a protected branch) |
+| Confirming | confirmed | Running (a job) | a hard reset first saves the working tree (`stash create`) and pins it |
+| Running | succeeded | Done | journal its `Restore`, with where HEAD ended up |
+| Done | the user undoes, while `Restore::applies` | Undoing (a job) | run the restore, then let go of its pin |
+
+What each offer's undo is, and when it still applies, is `Offer::undo` and `Restore::applies`
+(`offers/restore.rs`). An undo that moves the branch back (merge, pull, rebase, revert,
+cherry-pick, amend) is offered only while HEAD is where the change left it, and keeps every edit
+made since; staged edits come back unstaged. Discards are kept as a stash commit under the pin,
+never on the user's stash list. Journal and log are kept `activity_days` (default 30), the journal
+at most 20 entries per repo.
 
 ## 4. Levels (HIER-3)
 
@@ -156,8 +179,8 @@ Inside `canopy-core`, one folder per feature: `fleet/`, `repo/`, `branch/`, `job
 
 ## 6. Types (RS-1 to RS-3)
 
-- **Newtypes:** `RepoPath`, `CommitId`, `BranchName`, `RemoteName`, `RefName`, `StashId`,
-  `FilePath` (repo-relative).
+- **Newtypes:** `RepoKey`, `CommitId`, `BranchName`, `RemoteName`, `RefName`, `TagName`,
+  `Revision`, `FilePath` (repo-relative), `JobId`.
 - **Enums:** `RepoState`, `Operation`, `BranchSync`, `FileChange` (`Added`, `Modified`, `Deleted`,
   `Renamed`, `Copied`, `TypeChanged`, `Unmerged`), `Attention`.
 - **Errors:** `GitError` (`NotFound`, `Spawn`, `Failed { argv, code, stderr }`, `TimedOut`,
@@ -167,8 +190,11 @@ Inside `canopy-core`, one folder per feature: `fleet/`, `repo/`, `branch/`, `job
 
 Git is the oracle. A run builds real repos from a seed (commits, branches, stashes, worktrees,
 remotes, merges and rebases left half-done), and after every step compares Canopy's derived states
-with what plain `git` says, read independently. Action kinds, invariants and planted bugs per
-feature, in each feature's `sim.rs`.
+with what plain `git` says, read independently (`oracle.rs`, `invariants.rs`). Canopy's own
+offers run as the app runs them (`offers.rs`): an offer must work unless it says git may refuse
+it, and an undo must put back what its offer changed, as git's plumbing reads it. The job queue
+is churned on its own (`jobs.rs`). Ten planted bugs, one per feature, must each be caught
+(`canopy-core/src/plants.rs`).
 
 ## Decided
 
@@ -182,3 +208,10 @@ feature, in each feature's `sim.rs`.
 | 6 | 2026-12-13 | Font | IBM Plex Sans and Mono, bundled (`crates/canopy/assets/fonts`, SIL Open Font License), so the app looks the same on Mac and Linux |
 | 7 | 2026-12-13 | Layout | Dashboard first: summary tiles (half-done, only here, behind, stashes) are the filters over a grid of repository cards; a repository opens as its own page, with a back button and tabs |
 | 8 | 2026-12-13 | Icons | Phosphor (MIT), the set mos_ctp uses; only the icons used, bundled as SVG assets |
+| 9 | 2026-12-13 | Where the activity log lives | A drawer at the bottom of every page: the running job (with Cancel) or the last command; opened, every command with its output, and what can be undone |
+| 10 | 2026-12-13 | How long the log and undo are kept | `activity_days` in Settings, default 30, plus a Clear button; output capped at 16 KB a command; background fetches kept on disk only when they fail |
+| 11 | 2026-12-13 | Open in editor and terminal | Two Settings fields with per-platform defaults (`zed`/`code`; Terminal, `x-terminal-emulator`, `wt`); an editor not on PATH opens as an app on macOS |
+| 12 | 2026-12-13 | Clone and new repository | From the dashboard header; a clone's source is a URL or a folder on disk |
+| 13 | 2026-12-13 | What undoing a branch move promises | Every edit is kept, though staged edits come back unstaged (`reset --keep`); a hard reset's undo restores staging exactly (its changes were saved first) |
+| 14 | 2026-12-13 | Closing the window | Quits the app, on every platform (`QuitMode::LastWindowClosed`) |
+| 15 | 2026-12-13 | Selecting text | Values (hashes, paths, URLs, commands) copy on click; diffs and command output have a Copy button. No free selection of static text: GPUI has none built in |

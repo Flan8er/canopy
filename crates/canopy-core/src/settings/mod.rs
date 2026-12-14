@@ -30,9 +30,26 @@ pub struct Settings {
     pub fetch_every_minutes: u32,
     /// Branches never force-pushed or deleted without a second confirmation (`main`, `release/*`).
     pub protected_branches: Vec<String>,
+    /// The command that opens a folder in your editor (`zed`, `code`, `subl`), run with the
+    /// folder after it.
+    pub editor: String,
+    /// The terminal app to open a folder in: an app name on macOS (`Terminal`, `iTerm`), a command
+    /// on Linux (`x-terminal-emulator`, `gnome-terminal`), `wt` or `cmd` on Windows.
+    pub terminal: String,
+    /// Days the activity log and the undo journal are kept. 0: only today's.
+    pub activity_days: u32,
     /// Each repository's own settings, by its path below the root.
     pub repos: BTreeMap<RepoKey, RepoSettings>,
 }
+
+/// The terminal each platform has out of the box.
+pub const DEFAULT_TERMINAL: &str = if cfg!(target_os = "macos") {
+    "Terminal"
+} else if cfg!(windows) {
+    "wt"
+} else {
+    "x-terminal-emulator"
+};
 
 /// One repository's settings. Each narrows the fleet's setting of the same name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +83,9 @@ impl Default for Settings {
             auto_fetch: false,
             fetch_every_minutes: 15,
             protected_branches: ["main", "master", "release/*"].map(String::from).to_vec(),
+            editor: if cfg!(windows) { "code" } else { "zed" }.to_owned(),
+            terminal: DEFAULT_TERMINAL.to_owned(),
+            activity_days: 30,
             repos: BTreeMap::new(),
         }
     }

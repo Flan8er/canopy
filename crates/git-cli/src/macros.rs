@@ -14,6 +14,7 @@ macro_rules! newtype {
     ($( $(#[$m:meta])* $name:ident: $valid:path; )*) => {$(
         $(#[$m])*
         #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(transparent))]
         pub struct $name(String);
 
         impl $name {

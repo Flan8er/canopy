@@ -38,10 +38,11 @@ pub mod types;
 pub mod prelude {
     pub use crate::command::{Access, Command, CommandSchema};
     pub use crate::commands::*;
-    pub use crate::exec::{Git, GitError, Output, Runner};
+    pub use crate::exec::{Git, GitError, Output, Runner, Stop};
     pub use crate::output::{OutputError, Query};
     pub use crate::repo::{Markers, RebaseProgress, RepoFacts, read_repo};
     pub use crate::types::{
-        BranchName, CommitId, FilePath, ParseValueError, RefName, RemoteName, Revision, Timestamp,
+        BranchName, CommitId, FilePath, ParseValueError, RefName, RemoteName, Revision, TagName,
+        Timestamp,
     };
 }

@@ -1,0 +1,45 @@
+{
+  "seed": 1,
+  "rule": "Canopy's own git commands work on a healthy repository",
+  "message": "Canopy's own git commands work on a healthy repository (offered Discard { paths: [FilePath(\"b.txt\")] }, git refused `git stash push --include-untracked '--message=Canopy: discarded' -- b.txt`: fatal: pathspec ':(prefix:0)b.txt' did not match any files)",
+  "trace": [
+    "DeleteFile:done:0",
+    "Stage:done:0",
+    "CanopyOfferMore:failed:0"
+  ],
+  "actions": [
+    {
+      "kind": "DeleteFile",
+      "u": [
+        0.035850081441047066,
+        0.4337624164268893,
+        0.1099763083907438,
+        0.5004471747075183,
+        0.9223365195834116,
+        0.8421407297521668
+      ]
+    },
+    {
+      "kind": "Stage",
+      "u": [
+        0.15737241435741434,
+        0.4767497271806119,
+        0.9634877705024013,
+        0.028934699177155188,
+        0.9888206879192718,
+        0.5698205341611152
+      ]
+    },
+    {
+      "kind": "CanopyOfferMore",
+      "u": [
+        0.08041464448010582,
+        0.2110565325333832,
+        0.7329506082618092,
+        0.5833747585280621,
+        0.7686364381445782,
+        0.5597144640745665
+      ]
+    }
+  ]
+}

@@ -75,12 +75,29 @@ pub enum ActionKind {
     /// Canopy commits what's staged, with a message on stdin.
     CanopyCommit,
     /// One of the things Canopy offers right now (on stashes, branches, commits, worktrees or the
-    /// operation under way), run as the app runs it, and sometimes undone.
+    /// operation under way), run as the app runs it, and sometimes undone. Only the offers there
+    /// were before phase 3, so its saved runs replay as saved (RULES.md SIM-7).
     CanopyOffer,
+    /// One of the offers phase 3 added: discard, stash, take a side, rebase, force push, reset,
+    /// tags, remote branches, remotes, worktrees.
+    CanopyOfferMore,
+    /// An offer made from words, as a form makes it: rename, branch from, tag, add or change a
+    /// remote, stash with a message, amend.
+    CanopyForm,
+    /// Something that can be undone, then its undo: git must show what was there before.
+    CanopyUndo,
+    /// A clone (of the remote or of a folder) or a new repository, made under the root.
+    CanopyClone,
+    /// The job queue under churn (no git): never two jobs running in one repository.
+    JobQueue,
+    /// Someone else pushes to the current branch while it gets a commit here, then a fetch: the
+    /// branch has diverged. Pull and rebase and force push resolve divergence, so random play
+    /// rarely leaves any.
+    Diverge,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 33] = [
+    pub const ALL: [ActionKind; 39] = [
         ActionKind::Edit,
         ActionKind::AddFile,
         ActionKind::DeleteFile,
@@ -114,6 +131,12 @@ impl ActionKind {
         ActionKind::CanopyUnstage,
         ActionKind::CanopyCommit,
         ActionKind::CanopyOffer,
+        ActionKind::CanopyOfferMore,
+        ActionKind::CanopyForm,
+        ActionKind::CanopyUndo,
+        ActionKind::CanopyClone,
+        ActionKind::JobQueue,
+        ActionKind::Diverge,
     ];
 
     /// How often it's picked, relative to the others.
@@ -152,6 +175,10 @@ impl ActionKind {
             | ActionKind::CanopyUnstage
             | ActionKind::CanopyCommit => 4,
             ActionKind::CanopyOffer => 8,
+            ActionKind::CanopyOfferMore | ActionKind::CanopyUndo => 6,
+            ActionKind::CanopyForm => 4,
+            ActionKind::CanopyClone | ActionKind::JobQueue => 1,
+            ActionKind::Diverge => 3,
         }
     }
 }
@@ -625,7 +652,34 @@ pub fn apply(world: &mut World, action: &Action) -> Outcome {
                 Some("Committed by Canopy\n\nIn the simulation.\n"),
             )
         }
-        ActionKind::CanopyOffer => canopy_offer(world, index, &h.path, u1, u2),
+        ActionKind::CanopyOffer => crate::offers::canopy_offer(world, index, &h.path, u1, u2),
+        ActionKind::CanopyOfferMore => crate::offers::canopy_offer_more(world, index, &h.path, u1),
+        ActionKind::CanopyForm => crate::offers::canopy_form(world, index, &h.path, u1, u2),
+        ActionKind::CanopyUndo => crate::offers::canopy_undo(world, index, &h.path, u1, u2),
+        ActionKind::CanopyClone => crate::offers::canopy_clone(world, index, &h.path, u1),
+        ActionKind::JobQueue => crate::jobs::churn(index, (u1 * 1e9) as u64, 60),
+        ActionKind::Diverge => {
+            let (Some(elsewhere), Some(branch)) =
+                (world.repos[index].elsewhere.clone(), h.branch.clone())
+            else {
+                return Outcome::Skipped;
+            };
+            if h.busy {
+                return Outcome::Skipped;
+            }
+            let _ = world.sh(&elsewhere, &["fetch", "-q", "--prune", "origin"]);
+            let target = format!("origin/{branch}");
+            if world.sh(&elsewhere, &["rev-parse", "--verify", "--quiet", &target]).is_err() {
+                return Outcome::Skipped; // never pushed
+            }
+            world.ok(&elsewhere, &["checkout", "-q", "-B", "work", &target]);
+            commit_line(world, &elsewhere, pick(FILES, u1).unwrap(), "theirs");
+            if world.sh(&elsewhere, &["push", "-q", "origin", &format!("work:{branch}")]).is_err() {
+                return Outcome::Refused(index);
+            }
+            commit_line(world, &h.path, pick(FILES, u2).unwrap(), "ours");
+            done(world.sh(&h.path, &["fetch", "-q", "origin"]))
+        }
         ActionKind::RemoveRemote => {
             if world.repos[index].origin.is_none() || u3 > 0.5 {
                 return Outcome::Skipped;
@@ -727,98 +781,3 @@ fn canopy(
     }
 }
 
-/// Picks one of Canopy's offers and runs it as the app does. An offer git may not refuse must
-/// work; aborting must end the operation; an undo must put back what was removed.
-fn canopy_offer(
-    world: &mut World,
-    index: usize,
-    repo: &Path,
-    pick_offer: f64,
-    undo: f64,
-) -> Outcome {
-    use canopy_core::prelude::*;
-    let git = world.git();
-    let facts = match read_repo(&git, repo) {
-        Ok(facts) => facts,
-        Err(e) => return Outcome::Failed(index, format!("reading: {e}")),
-    };
-    let (settings, key) = (Settings::default(), RepoKey::new("sim"));
-    let log = git
-        .read(
-            repo,
-            Log {
-                max_count: Some(10),
-                ..Default::default()
-            },
-        )
-        .unwrap_or_default();
-    let mut offers = operation_offers(&facts);
-    for stash in &facts.stashes {
-        offers.extend(stash_offers(&facts, stash));
-    }
-    for branch in &facts.branches {
-        offers.extend(branch_offers(&settings, &key, &facts, branch));
-    }
-    for commit in &log {
-        offers.extend(commit_offers(&facts, commit));
-    }
-    for worktree in &facts.worktrees {
-        offers.extend(worktree_offers(&facts, worktree));
-    }
-    let Some(offer) = pick(&offers, pick_offer).cloned() else {
-        return Outcome::Skipped;
-    };
-
-    world.clock += 60;
-    for step in offer.steps() {
-        if let Err(e) = world
-            .git()
-            .run_with_input(repo, &step.command, step.input.as_deref())
-        {
-            return if offer.may_refuse(&facts) {
-                Outcome::Refused(index)
-            } else {
-                Outcome::Failed(
-                    index,
-                    format!(
-                        "offered {offer:?}, git refused `{}`: {}",
-                        step.command,
-                        e.reason()
-                    ),
-                )
-            };
-        }
-    }
-    if let Offer::Abort(_) = offer {
-        let after = read_repo(&git, repo).map(|f| operation(&f.markers));
-        if !matches!(after, Ok(None)) {
-            return Outcome::Failed(index, format!("{offer:?} left {after:?} under way"));
-        }
-    }
-    if let (Some(steps), true) = (offer.undo(), undo < 0.5) {
-        for step in steps {
-            if let Err(e) = world
-                .git()
-                .run_with_input(repo, &step.command, step.input.as_deref())
-            {
-                return Outcome::Failed(index, format!("undoing {offer:?}: {}", e.reason()));
-            }
-        }
-        let after = match read_repo(&git, repo) {
-            Ok(facts) => facts,
-            Err(e) => return Outcome::Failed(index, format!("reading after undo: {e}")),
-        };
-        let restored = match &offer {
-            Offer::DropStash { commit, .. } => after.stashes.iter().any(|s| &s.commit == commit),
-            Offer::DeleteBranch { branch, commit, .. } => after
-                .branches
-                .iter()
-                .any(|b| &b.name == branch && &b.commit == commit),
-            _ => true,
-        };
-        if !restored {
-            return Outcome::Failed(index, format!("undoing {offer:?} didn't put it back"));
-        }
-    }
-    Outcome::Done(index)
-}

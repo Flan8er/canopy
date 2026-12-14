@@ -24,7 +24,17 @@ actions!(
         Right,
         SelectLeft,
         SelectRight,
+        WordLeft,
+        WordRight,
+        SelectWordLeft,
+        SelectWordRight,
+        SelectHome,
+        SelectEnd,
+        DeleteWordLeft,
+        DeleteToStart,
         SelectAll,
+        FocusNext,
+        FocusPrevious,
         Home,
         End,
         Paste,
@@ -49,8 +59,38 @@ macro_rules! primary {
     };
 }
 
+/// A shortcut with the word modifier: Option on macOS, Ctrl elsewhere.
+#[cfg(target_os = "macos")]
+macro_rules! word {
+    ($key:literal) => {
+        concat!("alt-", $key)
+    };
+}
+#[cfg(not(target_os = "macos"))]
+macro_rules! word {
+    ($key:literal) => {
+        concat!("ctrl-", $key)
+    };
+}
+
 pub fn bind_keys(cx: &mut App) {
+    // The line's start and end: Cmd-arrows on macOS (Ctrl-arrows move by word elsewhere).
+    #[cfg(target_os = "macos")]
     cx.bind_keys([
+        KeyBinding::new("cmd-left", Home, Some(CONTEXT)),
+        KeyBinding::new("cmd-right", End, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-left", SelectHome, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-right", SelectEnd, Some(CONTEXT)),
+        KeyBinding::new("cmd-backspace", DeleteToStart, Some(CONTEXT)),
+    ]);
+    cx.bind_keys([
+        KeyBinding::new(word!("left"), WordLeft, Some(CONTEXT)),
+        KeyBinding::new(word!("right"), WordRight, Some(CONTEXT)),
+        KeyBinding::new(word!("shift-left"), SelectWordLeft, Some(CONTEXT)),
+        KeyBinding::new(word!("shift-right"), SelectWordRight, Some(CONTEXT)),
+        KeyBinding::new(word!("backspace"), DeleteWordLeft, Some(CONTEXT)),
+        KeyBinding::new("shift-home", SelectHome, Some(CONTEXT)),
+        KeyBinding::new("shift-end", SelectEnd, Some(CONTEXT)),
         KeyBinding::new("backspace", Backspace, Some(CONTEXT)),
         KeyBinding::new("delete", Delete, Some(CONTEXT)),
         KeyBinding::new("left", Left, Some(CONTEXT)),
@@ -62,10 +102,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(primary!("c"), Copy, Some(CONTEXT)),
         KeyBinding::new(primary!("x"), Cut, Some(CONTEXT)),
         KeyBinding::new("home", Home, Some(CONTEXT)),
-        KeyBinding::new(primary!("left"), Home, Some(CONTEXT)),
         KeyBinding::new("end", End, Some(CONTEXT)),
-        KeyBinding::new(primary!("right"), End, Some(CONTEXT)),
         KeyBinding::new("enter", Submit, Some(CONTEXT)),
+        KeyBinding::new("tab", FocusNext, Some(CONTEXT)),
+        KeyBinding::new("shift-tab", FocusPrevious, Some(CONTEXT)),
     ]);
 }
 
@@ -162,6 +202,72 @@ impl TextInput {
         self.select_to(self.next_boundary(self.cursor_offset()), window, cx);
     }
 
+    fn word_left(&mut self, _: &WordLeft, window: &mut Window, cx: &mut Context<Self>) {
+        let to = word_start_before(&self.content, self.cursor_offset());
+        self.move_to(to, window, cx);
+    }
+
+    fn word_right(&mut self, _: &WordRight, window: &mut Window, cx: &mut Context<Self>) {
+        let to = word_end_after(&self.content, self.cursor_offset());
+        self.move_to(to, window, cx);
+    }
+
+    fn select_word_left(
+        &mut self,
+        _: &SelectWordLeft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let to = word_start_before(&self.content, self.cursor_offset());
+        self.select_to(to, window, cx);
+    }
+
+    fn select_word_right(
+        &mut self,
+        _: &SelectWordRight,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let to = word_end_after(&self.content, self.cursor_offset());
+        self.select_to(to, window, cx);
+    }
+
+    fn select_home(&mut self, _: &SelectHome, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(0, window, cx);
+    }
+
+    fn select_end(&mut self, _: &SelectEnd, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.content.len(), window, cx);
+    }
+
+    fn delete_word_left(
+        &mut self,
+        _: &DeleteWordLeft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selected_range.is_empty() {
+            let to = word_start_before(&self.content, self.cursor_offset());
+            self.select_to(to, window, cx);
+        }
+        self.replace_text_in_range(None, "", window, cx)
+    }
+
+    fn delete_to_start(&mut self, _: &DeleteToStart, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_range.is_empty() {
+            self.select_to(0, window, cx);
+        }
+        self.replace_text_in_range(None, "", window, cx)
+    }
+
+    fn focus_next(&mut self, _: &FocusNext, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus_next(cx);
+    }
+
+    fn focus_previous(&mut self, _: &FocusPrevious, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus_prev(cx);
+    }
+
     fn select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<Self>) {
         self.move_to(0, window, cx);
         self.select_to(self.content.len(), window, cx)
@@ -208,6 +314,21 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         self.is_selecting = true;
+        let at = self.index_for_mouse_position(event.position);
+        // A double click selects the word under it; a triple click, everything.
+        if event.click_count >= 3 {
+            self.move_to(0, window, cx);
+            self.select_to(self.content.len(), window, cx);
+            self.is_selecting = false;
+            return;
+        }
+        if event.click_count == 2 {
+            let word = word_at(&self.content, at);
+            self.move_to(word.start, window, cx);
+            self.select_to(word.end, window, cx);
+            self.is_selecting = false;
+            return;
+        }
         if event.modifiers.shift {
             self.select_to(self.index_for_mouse_position(event.position), window, cx);
         } else {
@@ -345,6 +466,36 @@ impl TextInput {
             .find_map(|(idx, _)| (idx > offset).then_some(idx))
             .unwrap_or(self.content.len())
     }
+}
+
+/// Word pieces of `text` (letters and digits), as byte ranges.
+fn words(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    text.split_word_bound_indices()
+        .filter(|(_, w)| w.chars().any(char::is_alphanumeric))
+        .map(|(i, w)| i..i + w.len())
+}
+
+/// Where Option-Left goes: the start of the word the caret is in or after.
+fn word_start_before(text: &str, offset: usize) -> usize {
+    words(text)
+        .filter(|w| w.start < offset)
+        .last()
+        .map_or(0, |w| w.start)
+}
+
+/// Where Option-Right goes: the end of the word the caret is in or before.
+fn word_end_after(text: &str, offset: usize) -> usize {
+    words(text)
+        .find(|w| w.end > offset)
+        .map_or(text.len(), |w| w.end)
+}
+
+/// What a double click at `offset` selects: the word there, or the run of other characters.
+fn word_at(text: &str, offset: usize) -> Range<usize> {
+    text.split_word_bound_indices()
+        .map(|(i, w)| i..i + w.len())
+        .find(|r| r.contains(&offset) || (offset == text.len() && r.end == offset))
+        .unwrap_or(offset..offset)
 }
 
 impl EntityInputHandler for TextInput {
@@ -708,6 +859,16 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::select_left))
             .on_action(cx.listener(Self::select_right))
             .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(Self::focus_next))
+            .on_action(cx.listener(Self::focus_previous))
+            .on_action(cx.listener(Self::word_left))
+            .on_action(cx.listener(Self::word_right))
+            .on_action(cx.listener(Self::select_word_left))
+            .on_action(cx.listener(Self::select_word_right))
+            .on_action(cx.listener(Self::select_home))
+            .on_action(cx.listener(Self::select_end))
+            .on_action(cx.listener(Self::delete_word_left))
+            .on_action(cx.listener(Self::delete_to_start))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))
             .on_action(cx.listener(Self::paste))
@@ -736,5 +897,31 @@ impl Render for TextInput {
 impl Focusable for TextInput {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn words_are_found_as_option_arrows_find_them() {
+        let text = "fix: the push-button";
+        assert_eq!(
+            word_start_before(text, text.len()),
+            14,
+            "start of \"button\""
+        );
+        assert_eq!(word_start_before(text, 14), 9, "past the dash, to \"push\"");
+        assert_eq!(word_start_before(text, 2), 0);
+        assert_eq!(word_end_after(text, 0), 3, "end of \"fix\"");
+        assert_eq!(
+            word_end_after(text, 3),
+            8,
+            "past \": \", to the end of \"the\""
+        );
+        assert_eq!(word_end_after(text, 18), text.len());
+        assert_eq!(word_at(text, 10), 9..13, "double click inside \"push\"");
+        assert_eq!(word_at("é café", 4), 3..8, "byte offsets, not characters");
     }
 }

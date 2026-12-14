@@ -218,49 +218,129 @@ pub fn ago(then: Timestamp, now: Timestamp) -> String {
 
 /// What an offer says when it's done.
 pub fn offer_done(offer: &Offer) -> String {
+    let op_name = |op: Operation| op.word();
     match offer {
-        Offer::Continue(op) => format!(
-            "Finished the {}",
-            operation(*op).trim_end_matches(|c: char| c.is_ascii_digit() || c == '/' || c == ' ')
-        ),
-        Offer::Abort(op) => format!(
-            "Stopped the {}",
-            operation(*op).trim_end_matches(|c: char| c.is_ascii_digit() || c == '/' || c == ' ')
-        ),
+        Offer::Continue(op) => format!("Finished the {}", op_name(*op)),
+        Offer::Abort(op) => format!("Stopped the {}", op_name(*op)),
+        Offer::Discard { paths } if paths.len() == 1 => {
+            format!("Discarded changes to {}", paths[0])
+        }
+        Offer::Discard { paths } => format!("Discarded changes to {} files", paths.len()),
+        Offer::DiscardHunk { path, .. } => format!("Discarded a hunk of {path}"),
+        Offer::StashChanges { .. } => "Stashed the changes".into(),
+        Offer::Amend { .. } => "Amended the last commit".into(),
+        Offer::TakeSide { path, ours: true } => format!("Took our {path}"),
+        Offer::TakeSide { path, ours: false } => format!("Took their {path}"),
         Offer::ApplyStash { index } => format!("Applied stash@{{{index}}}"),
         Offer::PopStash { index } => format!("Applied and removed stash@{{{index}}}"),
         Offer::DropStash { message, .. } => format!("Dropped \"{message}\""),
         Offer::Switch { branch } => format!("On {branch}"),
         Offer::Merge { branch } => format!("Merged {branch}"),
+        Offer::RebaseOnto { branch } => format!("Rebased onto {branch}"),
+        Offer::RenameBranch { from, to } => format!("Renamed {from} to {to}"),
         Offer::DeleteBranch { branch, .. } => format!("Deleted {branch}"),
+        Offer::BranchFrom { name, .. } => format!("On the new branch {name}"),
+        Offer::TrackRemote { branch, .. } => format!("On {branch}, tracking the remote"),
+        Offer::AddWorktree { branch, .. } => format!("Opened {branch} as a worktree"),
         Offer::Push { branch, remote, .. } => format!("Pushed {branch} to {remote}"),
+        Offer::ForcePush { branch, remote, .. } => format!("Force-pushed {branch} to {remote}"),
+        Offer::Fetch => "Fetched".into(),
         Offer::Pull => "Pulled".into(),
+        Offer::PullRebase => "Pulled and rebased".into(),
+        Offer::DeleteRemoteBranch { remote, branch, .. } => format!("Deleted {branch} on {remote}"),
         Offer::Revert { commit } => format!("Reverted {}", commit.short()),
         Offer::CherryPick { commit } => format!("Cherry-picked {}", commit.short()),
         Offer::CheckOut { commit } => format!("Checked out {}", commit.short()),
-        Offer::RemoveWorktree { path } => format!("Removed {}", path.display()),
+        Offer::Reset { commit, .. } => format!("Reset to {}", commit.short()),
+        Offer::CreateTag { name, .. } => format!("Tagged {name}"),
+        Offer::DeleteTag { name, .. } => format!("Deleted the tag {name}"),
+        Offer::PushTag { name, remote } => format!("Pushed {name} to {remote}"),
+        Offer::AddRemote { name, .. } => format!("Added the remote {name}"),
+        Offer::SetRemoteUrl { name, .. } => format!("Changed {name}'s URL"),
+        Offer::RenameRemote { from, to } => format!("Renamed {from} to {to}"),
+        Offer::RemoveRemote { name, .. } => format!("Removed the remote {name}"),
+        Offer::RemoveWorktree { path, .. } => format!("Removed {}", path.display()),
         Offer::PruneWorktrees => "Forgot lost worktrees".into(),
+        Offer::CloneRepo { folder, .. } => format!("Cloned into {}", folder.display()),
+        Offer::InitRepo { folder } => format!("Created {}", folder.display()),
+        Offer::Undo(_) => "Undone".into(),
     }
 }
 
 /// The question a destructive offer asks before it runs: a title and an explanation. The second
 /// time, for a protected branch, it says why it's asking again.
 pub fn offer_confirmation(offer: &Offer, confirmed_once: bool) -> (String, String) {
+    const UNDO: &str =
+        "Undo brings it back, from the activity log, for as long as Settings keeps it.";
     match offer {
-        Offer::DeleteBranch { branch, protected: true, .. } if !confirmed_once => {
-            (format!("{branch} is protected"), "It's on the protected branches list in Settings. Delete it anyway?".into())
+        Offer::DeleteBranch {
+            branch,
+            protected: true,
+            ..
         }
+        | Offer::DeleteRemoteBranch {
+            branch,
+            protected: true,
+            ..
+        } if !confirmed_once => (
+            format!("{branch} is protected"),
+            "It's on the protected branches list in Settings. Delete it anyway?".into(),
+        ),
         Offer::DeleteBranch { branch, .. } => (
             format!("Delete {branch}?"),
-            "Git refuses if it has commits no other branch has. Its commits stay in the repository, and Undo brings it back until you leave this repository.".into(),
+            format!("Git refuses if it has commits no other branch has. {UNDO}"),
+        ),
+        Offer::DeleteRemoteBranch { remote, branch, .. } => (
+            format!("Delete {branch} on {remote}?"),
+            format!("Everyone who uses {remote} loses the branch. {UNDO}"),
         ),
         Offer::DropStash { message, .. } => (
             "Drop this stash?".into(),
-            format!("\"{message}\" leaves the list. Undo brings it back until you leave this repository."),
+            format!("\"{message}\" leaves the list. {UNDO}"),
         ),
-        Offer::RemoveWorktree { path } => (
+        Offer::Discard { paths } if paths.len() == 1 => (
+            format!("Discard the changes to {}?", paths[0]),
+            format!("Staged and unstaged changes go, and the file too if it's new. {UNDO}"),
+        ),
+        Offer::Discard { paths } => (
+            format!("Discard every change ({} files)?", paths.len()),
+            format!("Staged, unstaged and untracked changes all go. {UNDO}"),
+        ),
+        Offer::DiscardHunk { path, .. } => (
+            format!("Discard this hunk of {path}?"),
+            format!("Only these lines go back to how they were. {UNDO}"),
+        ),
+        Offer::ForcePush { branch, remote, .. } => (
+            format!("Force push {branch} to {remote}?"),
+            format!(
+                "The commits only {remote} has are replaced by yours. Git refuses if {remote} has \
+                 moved since the last fetch. {UNDO}"
+            ),
+        ),
+        Offer::Reset { commit, .. } => (
+            format!("Reset to {} and discard?", commit.short()),
+            format!(
+                "The commits after it leave this branch, and every uncommitted change goes. {UNDO}"
+            ),
+        ),
+        Offer::DeleteTag { name, .. } => (format!("Delete the tag {name}?"), UNDO.into()),
+        Offer::RemoveRemote { name, url } => (
+            format!("Remove the remote {name}?"),
+            format!(
+                "Canopy forgets {url} and its branches there (a fetch brings them back after undo). {UNDO}"
+            ),
+        ),
+        Offer::RemoveWorktree { path, branch } => (
             "Remove this worktree?".into(),
-            format!("Its folder, {}, is deleted. Git refuses if it has changes. This can't be undone.", path.display()),
+            format!(
+                "Its folder, {}, is deleted. Git refuses if it has changes.{}",
+                path.display(),
+                if branch.is_some() {
+                    format!(" {UNDO}")
+                } else {
+                    String::new()
+                }
+            ),
         ),
         other => (format!("{}?", other.label()), String::new()),
     }

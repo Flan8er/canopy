@@ -734,7 +734,7 @@ dependencies = [
 
 [[package]]
 name = "canopy"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "canopy-core",
  "dirs",
@@ -748,7 +748,7 @@ dependencies = [
 
 [[package]]
 name = "canopy-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "git-cli",
  "serde",
@@ -757,7 +757,7 @@ dependencies = [
 
 [[package]]
 name = "canopy-sim"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "canopy-core",
  "git-cli",
@@ -1753,7 +1753,10 @@ checksum = "2b83c778dfa203a4d6e56e6669997027f9ff599f84068cb77b1384f4f2a6628b"
 
 [[package]]
 name = "git-cli"
-version = "0.1.0"
+version = "1.0.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "gl_generator"
@@ -5909,7 +5912,7 @@ checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
 
 [[package]]
 name = "window-check"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "env_logger",
  "gpui",

@@ -41,7 +41,12 @@ pub(crate) fn clean() -> RepoFacts {
         }],
         stashes: Vec::new(),
         worktrees: Vec::new(),
-        remotes: vec![RemoteName::new("origin")],
+        remotes: vec![Remote {
+            name: RemoteName::new("origin"),
+            url: "git@example.com:me/r.git".into(),
+        }],
+        remote_branches: Vec::new(),
+        tags: Vec::new(),
         head_commit: None,
         markers: Markers::default(),
         last_fetch: None,

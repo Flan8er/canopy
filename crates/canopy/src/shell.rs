@@ -6,7 +6,9 @@ use gpui::prelude::*;
 use gpui::{Context, Entity, FocusHandle, KeyDownEvent, Window, div};
 
 use crate::fleet::Fleet;
+use crate::forms::OpenForm;
 use crate::input::{InputEvent, TextInput};
+use crate::jobs::{JobFinished, Jobs};
 use crate::repo_page::RepoForm;
 use crate::repo_work::RepoWork;
 use crate::settings_page::SettingsForm;
@@ -58,6 +60,17 @@ impl RepoTab {
 pub struct DashboardFilter {
     pub concern: Option<Concern>,
     pub query: String,
+    /// Whether hidden repositories are listed too (dimmed, below the rest), so they can be
+    /// opened and shown again.
+    pub show_hidden: bool,
+}
+
+/// The activity drawer at the bottom of every page.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Drawer {
+    pub open: bool,
+    /// The log entry whose output is showing (its index in the log).
+    pub expanded: Option<usize>,
 }
 
 /// How the theme is chosen: following the system, or fixed (`--appearance`, for checking both).
@@ -70,6 +83,15 @@ pub enum Appearance {
 
 pub struct Shell {
     pub fleet: Entity<Fleet>,
+    pub jobs: Entity<Jobs>,
+    /// The activity drawer: open, and which entry's output is showing.
+    pub drawer: Drawer,
+    /// The form dialog that's open (a rename, a tag, a clone…), over the page.
+    pub form: Option<OpenForm>,
+    /// A repository just cloned or created: opened as soon as the scan finds it.
+    pub open_when_found: Option<RepoKey>,
+    /// How the last clone or new repository went, shown on the dashboard.
+    pub dashboard_notice: Option<Result<String, String>>,
     pub page: Page,
     pub filter: DashboardFilter,
     /// The dashboard's filter field; `filter.query` follows its text.
@@ -91,7 +113,22 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.observe(&fleet, |_, _, cx| cx.notify()).detach();
+        cx.observe(&fleet, |shell: &mut Shell, fleet, cx| {
+            if let Some(key) = shell.open_when_found.clone()
+                && fleet.read(cx).repos.contains_key(&key)
+            {
+                shell.open_when_found = None;
+                shell.open(key, cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        let jobs = fleet.read(cx).jobs.clone();
+        cx.observe(&jobs, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&jobs, |shell, _, done: &JobFinished, cx| {
+            shell.job_finished(done, cx)
+        })
+        .detach();
         let focus = cx.focus_handle();
         let filter_input = cx.new(|cx| TextInput::new(cx).placeholder("Filter repositories"));
         cx.subscribe(&filter_input, |shell, input, event, cx| {
@@ -104,6 +141,11 @@ impl Shell {
         window.focus(&focus, cx);
         Shell {
             fleet,
+            jobs,
+            drawer: Drawer::default(),
+            form: None,
+            open_when_found: None,
+            dashboard_notice: None,
             page: Page::Dashboard,
             filter: DashboardFilter::default(),
             filter_input,
@@ -152,6 +194,11 @@ impl Shell {
         }
     }
 
+    pub fn toggle_hidden(&mut self, cx: &mut Context<Self>) {
+        self.filter.show_hidden = !self.filter.show_hidden;
+        cx.notify();
+    }
+
     pub fn choose_concern(&mut self, concern: Option<Concern>, cx: &mut Context<Self>) {
         // Choosing the chosen tile again shows everything.
         self.filter.concern = if self.filter.concern == concern {
@@ -168,8 +215,17 @@ impl Shell {
         if event.keystroke.key != "escape" {
             return;
         }
+        if self.form.is_some() {
+            self.close_form(cx);
+            return;
+        }
         if self.repo_work.as_ref().is_some_and(|w| w.has_pending()) {
             self.cancel_pending(cx);
+            return;
+        }
+        if self.drawer.open {
+            self.drawer.open = false;
+            cx.notify();
             return;
         }
         match self.page {
@@ -204,6 +260,8 @@ impl Render for Shell {
             Page::Settings => self.render_settings(window, cx).into_any_element(),
         };
         let confirm = self.render_confirm(cx);
+        let form = self.render_form(window, cx);
+        let drawer = self.render_drawer(cx);
         div()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
@@ -214,7 +272,9 @@ impl Render for Shell {
             .font_family(SANS)
             .text_color(t.text)
             .relative()
-            .child(page)
+            .child(div().flex_1().min_h_0().flex().flex_col().child(page))
+            .child(drawer)
+            .children(form)
             .children(confirm)
     }
 }

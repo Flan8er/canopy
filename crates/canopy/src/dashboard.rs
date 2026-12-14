@@ -8,6 +8,7 @@ use gpui::{App, Context, FontWeight, SharedString, WeakEntity, Window, div, px};
 use crate::clock;
 use crate::fleet::RepoEntry;
 use crate::fleet::present;
+use crate::forms::FormKind;
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::{MONO, theme};
@@ -42,6 +43,13 @@ impl Shell {
                 .count()
         };
         let query = self.filter.query.to_lowercase();
+        let hidden: Vec<&RepoKey> = fleet
+            .hidden()
+            .map(|(k, _)| k)
+            .filter(|k| query.is_empty() || k.as_str().to_lowercase().contains(&query))
+            .collect();
+        let hidden_count = fleet.hidden().count();
+        let show_hidden = self.filter.show_hidden;
         let shown: Vec<_> = entries
             .iter()
             .filter(|(k, _, f)| {
@@ -164,6 +172,20 @@ impl Shell {
             ))
             .child({
                 let this = this.clone();
+                icon_button("clone", Icon::Clone, "Clone…", cx, move |_, _, cx| {
+                    this.update(cx, |s, cx| s.open_form(FormKind::CloneRepo, cx))
+                        .ok();
+                })
+            })
+            .child({
+                let this = this.clone();
+                icon_button("new-repo", Icon::NewRepo, "New…", cx, move |_, _, cx| {
+                    this.update(cx, |s, cx| s.open_form(FormKind::InitRepo, cx))
+                        .ok();
+                })
+            })
+            .child({
+                let this = this.clone();
                 icon_button(
                     "settings",
                     Icon::Settings,
@@ -202,6 +224,89 @@ impl Shell {
                 )
             }));
 
+        let hidden_section = (show_hidden && !hidden.is_empty()).then(|| {
+            let cards: Vec<_> = hidden
+                .iter()
+                .filter_map(|k| {
+                    fleet.repos.get(*k).map(|e| {
+                        div()
+                            .opacity(0.6)
+                            .child(repo_card(&this, k, e, cx))
+                            .into_any_element()
+                    })
+                })
+                .collect();
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .text_sm()
+                        .text_color(t.text_muted)
+                        .child(icon(Icon::Hidden).text_color(t.text_faint))
+                        .child(div().font_weight(FontWeight::MEDIUM).child("Hidden"))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(t.text_faint)
+                                .child("Open one to show it again"),
+                        ),
+                )
+                .child(div().grid().grid_cols(columns).gap_3().children(cards))
+        });
+        let hidden_toggle = (hidden_count > 0).then(|| {
+            let this = this.clone();
+            let hover = t.text;
+            div()
+                .id("toggle-hidden")
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .text_xs()
+                .text_color(t.text_faint)
+                .cursor_pointer()
+                .hover(move |s| s.text_color(hover))
+                .on_click(move |_, _, cx| {
+                    this.update(cx, |s, cx| s.toggle_hidden(cx)).ok();
+                })
+                .child(icon(Icon::Hidden).size(px(14.)).text_color(t.text_faint))
+                .child(if show_hidden {
+                    format!("Hide the {hidden_count} hidden")
+                } else if hidden_count == 1 {
+                    "1 hidden repository: show".to_owned()
+                } else {
+                    format!("{hidden_count} hidden repositories: show")
+                })
+        });
+
+        let cloning = self
+            .jobs
+            .read(cx)
+            .current(&RepoKey::new(""))
+            .map(|j| format!("{}…", j.request.title));
+        let notice = match (cloning, &self.dashboard_notice) {
+            (Some(running), _) => Some((running, t.text_muted)),
+            (None, Some(Ok(done))) => Some((done.clone(), t.ok)),
+            (None, Some(Err(why))) => Some((why.clone(), t.fail)),
+            (None, None) => None,
+        }
+        .map(|(text, color)| {
+            div()
+                .px_4()
+                .py_2()
+                .rounded(px(2.))
+                .bg(t.surface)
+                .border_1()
+                .border_color(t.border)
+                .text_sm()
+                .text_color(color)
+                .child(text)
+        });
+
         let empty = shown.is_empty() && !scanning;
         div().flex().flex_col().size_full().child(header).child(
             div()
@@ -213,6 +318,7 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .gap_6()
+                .children(notice)
                 .child(tiles)
                 .children(sections)
                 .when(empty, |d| {
@@ -221,7 +327,9 @@ impl Shell {
                         !self.filter.query.is_empty(),
                         cx,
                     ))
-                }),
+                })
+                .children(hidden_section)
+                .children(hidden_toggle),
         )
     }
 }

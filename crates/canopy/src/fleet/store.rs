@@ -3,7 +3,8 @@
 //! reads into `ReadingEvent`s. Every decision is `Reading::on`'s.
 //!
 //! It also keeps the settings: saved when the Settings page changes them, re-read when the file is
-//! edited by hand, and acted on (the root, scanning, background fetching).
+//! edited by hand, and acted on (the root, scanning, background fetching). Fetches run as jobs
+//! (`crate::jobs`); when any job ends, its repository is read again.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -11,11 +12,12 @@ use std::time::{Duration, Instant};
 
 use canopy_core::prelude::*;
 use git_cli::prelude::*;
-use gpui::{Context, Task};
+use gpui::{Context, Entity, Task};
 
 use super::scan::scan;
 use super::watch::{Watch, watch};
 use crate::clock;
+use crate::jobs::{JobFinished, JobRequest, Jobs};
 use crate::settings_file;
 
 /// How long file events must stop before a changed repository is read again.
@@ -33,6 +35,7 @@ pub struct Fleet {
     pub settings_error: Option<String>,
     pub repos: BTreeMap<RepoKey, RepoEntry>,
     pub scanning: bool,
+    pub jobs: Entity<Jobs>,
     git: Git,
     watch: Option<Watch>,
     config_watch: Option<Watch>,
@@ -42,20 +45,12 @@ pub struct Fleet {
 pub struct RepoEntry {
     pub path: PathBuf,
     pub reading: Reading,
-    pub fetch: FetchState,
+    /// Why the last fetch failed, until one works.
+    pub fetch_error: Option<String>,
     /// When the last file event arrived, while waiting for quiet.
     changed_at: Option<Instant>,
     /// When Canopy last started a fetch here (by hand or in the background).
     fetched_at: Option<Instant>,
-}
-
-/// A fetch Canopy is running for a repository.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum FetchState {
-    #[default]
-    Idle,
-    Running,
-    Failed(String),
 }
 
 impl Fleet {
@@ -63,13 +58,20 @@ impl Fleet {
         settings: Settings,
         root_override: Option<PathBuf>,
         settings_error: Option<String>,
+        jobs: Entity<Jobs>,
+        cx: &mut Context<Self>,
     ) -> Self {
+        cx.subscribe(&jobs, |fleet, _, done: &JobFinished, cx| {
+            fleet.job_finished(done, cx)
+        })
+        .detach();
         Fleet {
             settings,
             root_override,
             settings_error,
             repos: BTreeMap::new(),
             scanning: false,
+            jobs,
             git: Git::new(),
             watch: None,
             config_watch: None,
@@ -137,7 +139,7 @@ impl Fleet {
             self.repos.entry(key.clone()).or_insert_with(|| RepoEntry {
                 path,
                 reading: Reading::Unread,
-                fetch: FetchState::Idle,
+                fetch_error: None,
                 changed_at: None,
                 fetched_at: None,
             });
@@ -288,6 +290,27 @@ impl Fleet {
         cx.notify();
     }
 
+    /// A job ended: read its repository again. A clone or a new repository is looked for.
+    fn job_finished(&mut self, done: &JobFinished, cx: &mut Context<Self>) {
+        match &done.offer {
+            Some(Offer::CloneRepo { .. } | Offer::InitRepo { .. }) => self.rescan(cx),
+            Some(Offer::Fetch) => {
+                if let Some(entry) = self.repos.get_mut(&done.repo) {
+                    entry.fetch_error = done.result.as_ref().err().cloned();
+                }
+                self.refresh(&done.repo, cx);
+            }
+            _ => self.refresh(&done.repo, cx),
+        }
+    }
+
+    /// Whether a fetch is running or waiting for this repository.
+    pub fn fetching(&self, key: &RepoKey, cx: &gpui::App) -> bool {
+        self.jobs
+            .read(cx)
+            .has(key, |r| r.offer == Some(Offer::Fetch))
+    }
+
     /// Background fetching (`auto_fetch`): a repository with a remote is fetched once its last
     /// fetch is older than the interval, a few at a time.
     fn fetch_in_background(&mut self, cx: &mut Context<Self>) {
@@ -295,11 +318,7 @@ impl Fleet {
             return;
         }
         let every = Duration::from_secs(u64::from(self.settings.fetch_every_minutes.max(1)) * 60);
-        let running = self
-            .repos
-            .values()
-            .filter(|e| e.fetch == FetchState::Running)
-            .count();
+        let running = self.repos.keys().filter(|k| self.fetching(k, cx)).count();
         let now = clock::now();
         let due: Vec<RepoKey> = self
             .repos
@@ -310,7 +329,7 @@ impl Fleet {
                 };
                 auto_fetch(&self.settings, key)
                     && !facts.remotes.is_empty()
-                    && entry.fetch != FetchState::Running
+                    && !self.fetching(key, cx)
                     && entry.fetched_at.is_none_or(|at| at.elapsed() >= every)
                     && facts
                         .last_fetch
@@ -320,7 +339,7 @@ impl Fleet {
             .take(FETCHES_AT_ONCE.saturating_sub(running))
             .collect();
         for key in due {
-            self.fetch(&key, cx);
+            self.fetch(&key, true, cx);
         }
     }
 
@@ -328,43 +347,36 @@ impl Fleet {
         self.send(key, ReadingEvent::Refresh, cx);
     }
 
-    /// Fetches every remote of one repository (pruning gone branches), then reads it again.
-    pub fn fetch(&mut self, key: &RepoKey, cx: &mut Context<Self>) {
+    /// Fetches every remote of one repository (pruning gone branches), as a job; it's read again
+    /// when the job ends. `background`: started by Canopy, not the user.
+    pub fn fetch(&mut self, key: &RepoKey, background: bool, cx: &mut Context<Self>) {
+        if self.fetching(key, cx) {
+            return;
+        }
         let Some(entry) = self.repos.get_mut(key) else {
             return;
         };
-        if entry.fetch == FetchState::Running {
-            return;
-        }
-        entry.fetch = FetchState::Running;
         entry.fetched_at = Some(Instant::now());
-        let path = entry.path.clone();
-        let git = self.git.clone();
-        let key = key.clone();
+        let offer = Offer::Fetch;
+        let request = JobRequest {
+            repo: key.clone(),
+            path: entry.path.clone(),
+            title: format!("Fetch {key}"),
+            done: "Fetched".into(),
+            steps: offer.steps(""),
+            offer: Some(offer),
+            before: Before::default(),
+            background,
+        };
+        self.jobs.update(cx, |jobs, cx| jobs.submit(request, cx));
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            let fetch: Command = Fetch {
-                all: true,
-                prune: true,
-                remote: None,
-            }
-            .into();
-            let result = cx
-                .background_executor()
-                .spawn(async move { git.run(&path, &fetch) })
-                .await;
-            this.update(cx, |fleet, cx| {
-                if let Some(entry) = fleet.repos.get_mut(&key) {
-                    entry.fetch = match result {
-                        Ok(_) => FetchState::Idle,
-                        Err(e) => FetchState::Failed(e.reason()),
-                    };
-                }
-                fleet.refresh(&key, cx);
-            })
-            .ok();
-        })
-        .detach();
+    }
+
+    /// The repositories hidden from the fleet view (by a pattern or their own switch), not gone.
+    pub fn hidden(&self) -> impl Iterator<Item = (&RepoKey, &RepoEntry)> {
+        self.repos
+            .iter()
+            .filter(|(k, e)| e.reading != Reading::Gone && is_hidden(&self.settings, k))
     }
 
     /// The repositories the fleet view shows: not hidden, not gone.
