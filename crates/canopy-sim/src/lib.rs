@@ -89,6 +89,23 @@ pub fn simulate(seed: u64, steps: usize, actions: Option<&[Action]>) -> SimResul
                 Some(i)
             }
             Outcome::Skipped => None,
+            Outcome::Failed(_, ref reason) => {
+                let broken = Broken {
+                    rule: "Canopy's own git commands work on a healthy repository",
+                    detail: reason.clone(),
+                };
+                result.trace.push(format!(
+                    "{:?}:failed:{}",
+                    action.kind,
+                    outcome_index(&outcome)
+                ));
+                result.failure = Some(Failure {
+                    step,
+                    action: action.clone(),
+                    broken,
+                });
+                break;
+            }
         };
         result.trace.push(format!(
             "{:?}:{}",
@@ -97,6 +114,7 @@ pub fn simulate(seed: u64, steps: usize, actions: Option<&[Action]>) -> SimResul
                 Outcome::Done(i) => format!("done:{i}"),
                 Outcome::Refused(i) => format!("refused:{i}"),
                 Outcome::Skipped => "skipped".to_owned(),
+                Outcome::Failed(i, _) => format!("failed:{i}"),
             }
         ));
 
@@ -122,6 +140,13 @@ pub fn simulate(seed: u64, steps: usize, actions: Option<&[Action]>) -> SimResul
         }
     }
     result
+}
+
+fn outcome_index(outcome: &Outcome) -> usize {
+    match outcome {
+        Outcome::Done(i) | Outcome::Refused(i) | Outcome::Failed(i, _) => *i,
+        Outcome::Skipped => 0,
+    }
 }
 
 fn op_name(op: canopy_core::prelude::Operation) -> &'static str {

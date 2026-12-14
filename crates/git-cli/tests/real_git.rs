@@ -362,3 +362,196 @@ fn read_repo_reads_everything_and_the_rebase_markers() {
     assert_eq!(facts.worktrees.len(), 1);
     assert_eq!(facts.remotes, [RemoteName::new("origin")]);
 }
+
+/// A file with two changes far apart: two hunks.
+fn two_hunk_change(repo: &Path) {
+    let lines: Vec<String> = (1..=30).map(|n| format!("line {n}")).collect();
+    write(repo, "long.txt", &(lines.join("\n") + "\n"));
+    sh(repo, &["add", "long.txt"]);
+    sh(repo, &["commit", "-q", "-m", "Long"]);
+    let mut changed = lines.clone();
+    changed[1] = "line 2 changed".into();
+    changed[27] = "line 28 changed".into();
+    write(repo, "long.txt", &(changed.join("\n") + "\n"));
+}
+
+#[test]
+fn one_hunk_stages_and_unstages_on_its_own() {
+    let scratch = Scratch::new("hunks");
+    let (repo, _) = repo_with_remote(&scratch);
+    two_hunk_change(&repo);
+
+    let unstaged = git()
+        .read(
+            &repo,
+            Diff {
+                paths: vec![FilePath::new("long.txt")],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(unstaged.len(), 1);
+    assert_eq!(unstaged[0].hunks.len(), 2);
+    assert_eq!(unstaged[0].counts(), (2, 2));
+
+    // Stage the second hunk only.
+    let patch = unstaged[0].patch_for(1).unwrap();
+    git()
+        .run_with_input(
+            &repo,
+            &ApplyPatch {
+                cached: true,
+                reverse: false,
+            }
+            .into(),
+            Some(&patch),
+        )
+        .unwrap();
+    let staged = git()
+        .read(
+            &repo,
+            Diff {
+                cached: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(staged[0].hunks.len(), 1);
+    assert!(
+        staged[0].hunks[0]
+            .lines
+            .iter()
+            .any(|l| l.text == "line 28 changed")
+    );
+    let status = git().read(&repo, Status::default()).unwrap();
+    assert!(matches!(
+        &status.entries[0],
+        FileEntry::Changed {
+            staged: Change::Modified,
+            unstaged: Change::Modified,
+            ..
+        }
+    ));
+
+    // And unstage it again.
+    let patch = staged[0].patch_for(0).unwrap();
+    git()
+        .run_with_input(
+            &repo,
+            &ApplyPatch {
+                cached: true,
+                reverse: true,
+            }
+            .into(),
+            Some(&patch),
+        )
+        .unwrap();
+    assert!(
+        git()
+            .read(
+                &repo,
+                Diff {
+                    cached: true,
+                    ..Default::default()
+                }
+            )
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn stage_unstage_commit_and_log() {
+    let scratch = Scratch::new("commit");
+    let (repo, _) = repo_with_remote(&scratch);
+    write(&repo, "a.txt", "one\ntwo\n");
+    write(&repo, "new file.txt", "new\n");
+    git()
+        .run(
+            &repo,
+            &Stage {
+                all: true,
+                ..Default::default()
+            }
+            .into(),
+        )
+        .unwrap();
+    git()
+        .run(
+            &repo,
+            &Unstage {
+                paths: vec![FilePath::new("new file.txt")],
+            }
+            .into(),
+        )
+        .unwrap();
+    let status = git().read(&repo, Status::default()).unwrap();
+    assert!(status.entries.contains(&FileEntry::Untracked {
+        path: FilePath::new("new file.txt")
+    }));
+
+    git()
+        .run_with_input(
+            &repo,
+            &Commit::default().into(),
+            Some("Change a\n\nWith a body.\n"),
+        )
+        .unwrap();
+    let log = git()
+        .read(
+            &repo,
+            Log {
+                max_count: Some(5),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(log.len(), 2);
+    assert_eq!(log[0].subject, "Change a");
+    assert!(log[0].refs.iter().any(|r| r == "HEAD -> main"));
+    assert!(log[1].refs.iter().any(|r| r == "origin/main"));
+    assert_eq!(log[0].parents, [log[1].id.clone()]);
+}
+
+#[test]
+fn a_new_repository_unstages_with_rm_cached() {
+    let scratch = Scratch::new("unstage-new");
+    sh(&scratch.0, &["init", "-q"]);
+    write(&scratch.0, "first.txt", "x\n");
+    git()
+        .run(
+            &scratch.0,
+            &Stage {
+                paths: vec![FilePath::new("first.txt")],
+                ..Default::default()
+            }
+            .into(),
+        )
+        .unwrap();
+    let new_file = git()
+        .read(
+            &scratch.0,
+            Diff {
+                cached: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(new_file[0].path, FilePath::new("first.txt"));
+    git()
+        .run(
+            &scratch.0,
+            &UnstageNew {
+                paths: vec![FilePath::new("first.txt")],
+            }
+            .into(),
+        )
+        .unwrap();
+    let status = git().read(&scratch.0, Status::default()).unwrap();
+    assert_eq!(
+        status.entries,
+        [FileEntry::Untracked {
+            path: FilePath::new("first.txt")
+        }]
+    );
+}

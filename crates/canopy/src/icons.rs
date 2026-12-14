@@ -47,6 +47,7 @@ icons! {
     FileUntracked = "file-dashed",
     Filter = "funnel",
     Folder = "folder",
+    Settings = "gear-six",
     FolderOpen = "folder-open",
     Grid = "squares-four",
     HalfDone = "x-circle",

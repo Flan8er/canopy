@@ -66,10 +66,18 @@ pub enum ActionKind {
     /// A branch pushed, deleted on the remote by someone else, then a pruning fetch: its
     /// upstream is gone, which random actions rarely line up.
     FinishedFeature,
+    /// Canopy stages one file, as its Stage button does.
+    CanopyStageFile,
+    /// Canopy stages one hunk of a file, as its Stage hunk button does (by applying just that hunk).
+    CanopyStageHunk,
+    /// Canopy unstages one file.
+    CanopyUnstage,
+    /// Canopy commits what's staged, with a message on stdin.
+    CanopyCommit,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 28] = [
+    pub const ALL: [ActionKind; 32] = [
         ActionKind::Edit,
         ActionKind::AddFile,
         ActionKind::DeleteFile,
@@ -98,6 +106,10 @@ impl ActionKind {
         ActionKind::RemoveRemote,
         ActionKind::Collide,
         ActionKind::FinishedFeature,
+        ActionKind::CanopyStageFile,
+        ActionKind::CanopyStageHunk,
+        ActionKind::CanopyUnstage,
+        ActionKind::CanopyCommit,
     ];
 
     /// How often it's picked, relative to the others.
@@ -127,9 +139,14 @@ impl ActionKind {
             | ActionKind::Bisect
             | ActionKind::AddWorktree
             | ActionKind::LoseWorktree
-            | ActionKind::Collide
             | ActionKind::FinishedFeature => 2,
+            // The scenario action that reaches every operation part way: often enough to matter.
+            ActionKind::Collide => 6,
             ActionKind::RemoveRemote => 1,
+            ActionKind::CanopyStageFile
+            | ActionKind::CanopyStageHunk
+            | ActionKind::CanopyUnstage
+            | ActionKind::CanopyCommit => 4,
         }
     }
 }
@@ -143,6 +160,8 @@ pub enum Outcome {
     Refused(usize),
     /// Nothing to act on (no stash to pop, no other branch to merge).
     Skipped,
+    /// One of Canopy's own commands failed on a repository where it should work: a bug.
+    Failed(usize, String),
 }
 
 /// The repository's situation, read plainly with git, to resolve an action against.
@@ -319,7 +338,7 @@ pub fn apply(world: &mut World, action: &Action) -> Outcome {
             let remote: Vec<String> = world
                 .ok(&elsewhere, &["branch", "-r", "--format=%(refname:short)"])
                 .lines()
-                .filter(|b| b.starts_with("origin/") && *b != "origin/HEAD" && *b != "origin/main")
+                .filter(|b| b.starts_with("origin/") && *b != "origin/HEAD")
                 .map(str::to_owned)
                 .collect();
             let Some(target) = pick(&remote, u1) else {
@@ -492,6 +511,104 @@ pub fn apply(world: &mut World, action: &Action) -> Outcome {
             world.ok(&h.path, &["switch", "-q", &base]);
             done(world.sh(&h.path, &["fetch", "-q", "--prune"]))
         }
+        ActionKind::CanopyStageFile => {
+            let files = canopy_files(world, &h.path, |e| {
+                matches!(e, FileEntry::Untracked { .. })
+                    || matches!(e, FileEntry::Changed { unstaged, .. } if *unstaged != Change::Unmodified)
+            });
+            let Some(path) = pick(&files, u1).cloned() else {
+                return Outcome::Skipped;
+            };
+            canopy(
+                world,
+                index,
+                &h.path,
+                Stage {
+                    paths: vec![path],
+                    ..Default::default()
+                }
+                .into(),
+                None,
+            )
+        }
+        ActionKind::CanopyStageHunk => {
+            let files = canopy_files(world, &h.path, |e| {
+                matches!(
+                    e,
+                    FileEntry::Changed {
+                        unstaged: Change::Modified,
+                        ..
+                    }
+                )
+            });
+            let Some(path) = pick(&files, u1).cloned() else {
+                return Outcome::Skipped;
+            };
+            let diff = match world.git().read(
+                &h.path,
+                Diff {
+                    paths: vec![path],
+                    ..Default::default()
+                },
+            ) {
+                Ok(diff) => diff,
+                Err(e) => return Outcome::Failed(index, format!("diff: {e}")),
+            };
+            let Some(file) = diff.first().filter(|f| !f.binary && !f.hunks.is_empty()) else {
+                return Outcome::Skipped;
+            };
+            let hunk = ((u2 * file.hunks.len() as f64) as usize).min(file.hunks.len() - 1);
+            let patch = file.patch_for(hunk).unwrap();
+            canopy(
+                world,
+                index,
+                &h.path,
+                ApplyPatch {
+                    cached: true,
+                    reverse: false,
+                }
+                .into(),
+                Some(&patch),
+            )
+        }
+        ActionKind::CanopyUnstage => {
+            let files = canopy_files(
+                world,
+                &h.path,
+                |e| matches!(e, FileEntry::Changed { staged, .. } if *staged != Change::Unmodified),
+            );
+            let Some(path) = pick(&files, u1).cloned() else {
+                return Outcome::Skipped;
+            };
+            canopy(
+                world,
+                index,
+                &h.path,
+                Unstage { paths: vec![path] }.into(),
+                None,
+            )
+        }
+        ActionKind::CanopyCommit => {
+            if h.busy {
+                return Outcome::Skipped;
+            }
+            let staged = canopy_files(
+                world,
+                &h.path,
+                |e| matches!(e, FileEntry::Changed { staged, .. } if *staged != Change::Unmodified),
+            );
+            if staged.is_empty() {
+                return Outcome::Skipped;
+            }
+            world.clock += 60;
+            canopy(
+                world,
+                index,
+                &h.path,
+                Commit::default().into(),
+                Some("Committed by Canopy\n\nIn the simulation.\n"),
+            )
+        }
         ActionKind::RemoveRemote => {
             if world.repos[index].origin.is_none() || u3 > 0.5 {
                 return Outcome::Skipped;
@@ -562,4 +679,33 @@ fn commit_line(world: &mut World, repo: &Path, file: &str, text: &str) {
         repo,
         &["commit", "-q", "-m", &format!("{text} at {}", world.clock)],
     );
+}
+
+/// The paths Canopy's status lists that match `want`.
+fn canopy_files(world: &World, repo: &Path, want: impl Fn(&FileEntry) -> bool) -> Vec<FilePath> {
+    world
+        .git()
+        .read(repo, Status::default())
+        .map(|s| {
+            s.entries
+                .iter()
+                .filter(|e| want(e))
+                .map(|e| e.path().clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Runs one of Canopy's own commands, as the app does: failing is a bug, not git refusing.
+fn canopy(
+    world: &World,
+    index: usize,
+    repo: &Path,
+    command: Command,
+    input: Option<&str>,
+) -> Outcome {
+    match world.git().run_with_input(repo, &command, input) {
+        Ok(_) => Outcome::Done(index),
+        Err(e) => Outcome::Failed(index, format!("{command}: {}", e.reason())),
+    }
 }

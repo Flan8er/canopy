@@ -104,7 +104,17 @@ impl From<OutputError> for GitError {
 
 /// Runs git commands in a repository. The app uses [`Git`]; tests can use anything else.
 pub trait Runner: Send + Sync {
-    fn run(&self, repo: &Path, command: &Command) -> Result<Output, GitError>;
+    /// Runs a command, giving it `input` on stdin (a patch, a commit message) when there is one.
+    fn run_with_input(
+        &self,
+        repo: &Path,
+        command: &Command,
+        input: Option<&str>,
+    ) -> Result<Output, GitError>;
+
+    fn run(&self, repo: &Path, command: &Command) -> Result<Output, GitError> {
+        self.run_with_input(repo, command, None)
+    }
 
     /// Runs a query and parses its output.
     fn read<R: Query>(&self, repo: &Path, command: R) -> Result<R::Output, GitError>
@@ -166,18 +176,32 @@ impl Git {
         if command.access() == Access::Read {
             argv.push("--no-optional-locks".to_owned());
         }
-        argv.extend(["-c", "color.ui=false", "-c", "core.pager=cat"].map(String::from));
+        argv.extend(
+            [
+                "-c",
+                "color.ui=false",
+                "-c",
+                "core.pager=cat",
+                "-c",
+                "core.quotePath=false",
+            ]
+            .map(String::from),
+        );
         argv.extend(command.argv());
         argv
     }
 
-    fn spawn(&self, argv: &[String]) -> Result<Child, GitError> {
+    fn spawn(&self, argv: &[String], with_input: bool) -> Result<Child, GitError> {
         std::process::Command::new(&self.program)
             .args(argv)
             .env("LC_ALL", "C")
             .env("GIT_TERMINAL_PROMPT", "0") // never wait for a password on a terminal nobody sees
             .envs(self.env.iter().map(|(k, v)| (k, v)))
-            .stdin(Stdio::null())
+            .stdin(if with_input {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -189,9 +213,22 @@ impl Git {
 }
 
 impl Runner for Git {
-    fn run(&self, repo: &Path, command: &Command) -> Result<Output, GitError> {
+    fn run_with_input(
+        &self,
+        repo: &Path,
+        command: &Command,
+        input: Option<&str>,
+    ) -> Result<Output, GitError> {
         let argv = self.full_argv(repo, command);
-        let mut child = self.spawn(&argv)?;
+        let mut child = self.spawn(&argv, input.is_some())?;
+        if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
+            // On its own thread, so a large input can't block on a full pipe; closing it ends input.
+            let text = text.to_owned();
+            std::thread::spawn(move || {
+                use std::io::Write;
+                let _ = stdin.write_all(text.as_bytes());
+            });
+        }
         let stdout = drain(child.stdout.take());
         let stderr = drain(child.stderr.take());
 

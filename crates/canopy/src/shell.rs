@@ -6,6 +6,10 @@ use gpui::prelude::*;
 use gpui::{Context, Entity, FocusHandle, KeyDownEvent, Window, div};
 
 use crate::fleet::Fleet;
+use crate::input::{InputEvent, TextInput};
+use crate::repo_page::RepoForm;
+use crate::repo_work::RepoWork;
+use crate::settings_page::SettingsForm;
 use crate::theme::{SANS, Theme, theme};
 
 /// Where the window is (an owned state: nothing else records it).
@@ -13,20 +17,25 @@ use crate::theme::{SANS, Theme, theme};
 pub enum Page {
     Dashboard,
     Repo { key: RepoKey, tab: RepoTab },
+    Settings,
 }
 
 /// The repository page's tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RepoTab {
     Overview,
+    Changes,
+    History,
     Branches,
     Stashes,
     Worktrees,
 }
 
 impl RepoTab {
-    pub const ALL: [RepoTab; 4] = [
+    pub const ALL: [RepoTab; 6] = [
         RepoTab::Overview,
+        RepoTab::Changes,
+        RepoTab::History,
         RepoTab::Branches,
         RepoTab::Stashes,
         RepoTab::Worktrees,
@@ -35,6 +44,8 @@ impl RepoTab {
     pub fn label(self) -> &'static str {
         match self {
             RepoTab::Overview => "Overview",
+            RepoTab::Changes => "Changes",
+            RepoTab::History => "History",
             RepoTab::Branches => "Branches",
             RepoTab::Stashes => "Stashes",
             RepoTab::Worktrees => "Worktrees",
@@ -61,6 +72,14 @@ pub struct Shell {
     pub fleet: Entity<Fleet>,
     pub page: Page,
     pub filter: DashboardFilter,
+    /// The dashboard's filter field; `filter.query` follows its text.
+    pub filter_input: Entity<TextInput>,
+    /// The Settings page's fields, while it's open.
+    pub settings_form: Option<SettingsForm>,
+    /// The open repository's own settings fields.
+    pub repo_form: Option<RepoForm>,
+    /// The open repository's Changes and History state.
+    pub repo_work: Option<RepoWork>,
     appearance: Appearance,
     focus: FocusHandle,
 }
@@ -74,26 +93,55 @@ impl Shell {
     ) -> Self {
         cx.observe(&fleet, |_, _, cx| cx.notify()).detach();
         let focus = cx.focus_handle();
+        let filter_input = cx.new(|cx| TextInput::new(cx).placeholder("Filter repositories"));
+        cx.subscribe(&filter_input, |shell, input, event, cx| {
+            if *event == InputEvent::Changed {
+                shell.filter.query = input.read(cx).text().to_owned();
+                cx.notify();
+            }
+        })
+        .detach();
         window.focus(&focus, cx);
         Shell {
             fleet,
             page: Page::Dashboard,
             filter: DashboardFilter::default(),
+            filter_input,
+            settings_form: None,
+            repo_form: None,
+            repo_work: None,
             appearance,
             focus,
         }
     }
 
     pub fn open(&mut self, key: RepoKey, cx: &mut Context<Self>) {
+        let fleet = self.fleet.read(cx);
+        let settings = fleet.settings.clone();
+        let entry = fleet.repos.get(&key);
+        let path = entry.map(|e| e.path.clone()).unwrap_or_default();
+        // Open on Changes when there's uncommitted work: that's what it's opened for.
+        let has_changes = entry
+            .and_then(|e| e.reading.snapshot())
+            .is_some_and(|s| !changes(&s.facts.status).is_empty());
+        self.repo_form = Some(RepoForm::new(key.clone(), &settings, cx));
+        self.repo_work = Some(RepoWork::new(key.clone(), path, cx));
         self.page = Page::Repo {
             key,
-            tab: RepoTab::Overview,
+            tab: if has_changes {
+                RepoTab::Changes
+            } else {
+                RepoTab::Overview
+            },
         };
         cx.notify();
     }
 
     pub fn back(&mut self, cx: &mut Context<Self>) {
         self.page = Page::Dashboard;
+        self.settings_form = None;
+        self.repo_form = None;
+        self.repo_work = None;
         cx.notify();
     }
 
@@ -114,33 +162,21 @@ impl Shell {
         cx.notify();
     }
 
-    /// On the dashboard, typing filters by name; Backspace and Escape edit and clear it. On a
-    /// repository's page, Escape goes back.
-    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let keystroke = &event.keystroke;
-        let modified =
-            keystroke.modifiers.control || keystroke.modifiers.platform || keystroke.modifiers.alt;
-        match (&self.page, keystroke.key.as_str()) {
-            (Page::Repo { .. }, "escape") => self.back(cx),
-            (Page::Dashboard, "escape") => {
+    /// Escape: on a repository's page, back to the dashboard; on the dashboard, clear the filter.
+    /// (Typing goes to whichever field has focus.)
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key != "escape" {
+            return;
+        }
+        match self.page {
+            Page::Repo { .. } | Page::Settings => self.back(cx),
+            Page::Dashboard => {
                 self.filter = DashboardFilter::default();
+                self.filter_input
+                    .update(cx, |input, cx| input.set_text("", cx));
+                window.focus(&self.focus, cx);
                 cx.notify();
             }
-            (Page::Dashboard, "backspace") => {
-                self.filter.query.pop();
-                cx.notify();
-            }
-            (Page::Dashboard, _) if !modified => {
-                if let Some(text) = keystroke
-                    .key_char
-                    .as_ref()
-                    .filter(|c| c.chars().all(|c| !c.is_control()))
-                {
-                    self.filter.query.push_str(text);
-                    cx.notify();
-                }
-            }
-            _ => {}
         }
     }
 
@@ -161,6 +197,7 @@ impl Render for Shell {
         let page = match self.page.clone() {
             Page::Dashboard => self.render_dashboard(window, cx).into_any_element(),
             Page::Repo { key, tab } => self.render_repo(&key, tab, window, cx).into_any_element(),
+            Page::Settings => self.render_settings(window, cx).into_any_element(),
         };
         div()
             .track_focus(&self.focus)

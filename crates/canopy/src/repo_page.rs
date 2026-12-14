@@ -10,9 +10,10 @@ use crate::clock;
 use crate::fleet::FetchState;
 use crate::fleet::present;
 use crate::icons::{Icon, icon};
+use crate::input::{InputEvent, TextInput};
 use crate::shell::{RepoTab, Shell};
 use crate::theme::{MONO, theme};
-use crate::ui::{Tone, badge, card, icon_badge, icon_button, section_label, tab};
+use crate::ui::{Tone, badge, card, icon_badge, icon_button, section_label, switch, tab};
 
 impl Shell {
     pub fn render_repo(
@@ -24,6 +25,19 @@ impl Shell {
     ) -> impl IntoElement {
         let t = theme(cx);
         let this = cx.entity().downgrade();
+        // Changes and History need the context mutably (they load in the background), so they're
+        // rendered first, from a copy of the reading, before the fleet is borrowed for the rest.
+        let reading = self
+            .fleet
+            .read(cx)
+            .repos
+            .get(key)
+            .and_then(|e| e.reading.snapshot().cloned());
+        let work_body = match (current, &reading) {
+            (RepoTab::Changes, Some(s)) => Some(self.render_changes(&s.facts, s.read_at, cx)),
+            (RepoTab::History, Some(s)) => Some(self.render_history(s.read_at, cx)),
+            _ => None,
+        };
         let fleet = self.fleet.read(cx);
         let Some(entry) = fleet.repos.get(key) else {
             return div()
@@ -135,6 +149,7 @@ impl Shell {
         };
 
         let counts = [
+            (RepoTab::Changes, changes(&facts.status).all().count()),
             (RepoTab::Branches, facts.branches.len()),
             (RepoTab::Stashes, facts.stashes.len()),
             (RepoTab::Worktrees, facts.worktrees.len().saturating_sub(1)),
@@ -188,11 +203,19 @@ impl Shell {
         });
 
         let body = match current {
-            RepoTab::Overview => overview(facts, &found, cx),
+            RepoTab::Overview => {
+                let own = self.repo_settings_panel(this.clone(), &fleet.settings, key, cx);
+                overview(facts, &found, own, cx)
+            }
+            RepoTab::Changes | RepoTab::History => {
+                work_body.unwrap_or_else(|| div().into_any_element())
+            }
             RepoTab::Branches => branches(facts, cx),
             RepoTab::Stashes => stashes(facts, cx),
             RepoTab::Worktrees => worktrees(facts, cx),
         };
+        // Changes fills the space and scrolls inside its panes; the rest scroll as one page.
+        let fills = current == RepoTab::Changes;
         let fetch_error = match &entry.fetch {
             FetchState::Failed(reason) => Some(
                 div()
@@ -214,7 +237,7 @@ impl Shell {
                     .id("repo-body")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .when(!fills, |d| d.overflow_y_scroll())
                     .p_6()
                     .flex()
                     .flex_col()
@@ -232,7 +255,7 @@ fn panel(title: &'static str, cx: &App) -> gpui::Div {
     card(cx).p_4().gap_3().child(section_label(title, cx))
 }
 
-fn overview(facts: &RepoFacts, found: &[Attention], cx: &App) -> AnyElement {
+fn overview(facts: &RepoFacts, found: &[Attention], own: AnyElement, cx: &App) -> AnyElement {
     let t = theme(cx);
     let now = clock::now();
     let counts = repo_state(facts).counts();
@@ -353,6 +376,7 @@ fn overview(facts: &RepoFacts, found: &[Attention], cx: &App) -> AnyElement {
         .child(attention_panel)
         .child(latest)
         .child(remotes)
+        .child(own)
         .into_any_element()
 }
 
@@ -550,4 +574,183 @@ fn worktrees(facts: &RepoFacts, cx: &App) -> AnyElement {
         })
         .collect();
     rows(items, "No other worktrees.", cx)
+}
+
+/// A repository's own settings, which narrow the fleet's (RULES.md HIER-3).
+pub struct RepoForm {
+    key: RepoKey,
+    protected: gpui::Entity<TextInput>,
+    edits: u64,
+}
+
+impl RepoForm {
+    pub fn new(key: RepoKey, settings: &Settings, cx: &mut Context<Shell>) -> Self {
+        let extra = settings
+            .repos
+            .get(&key)
+            .map(|r| r.protected_branches.join(", "))
+            .unwrap_or_default();
+        let protected = cx.new(|cx| {
+            TextInput::new(cx)
+                .mono(true)
+                .placeholder("feature/*, hotfix")
+                .with_text(extra)
+        });
+        cx.subscribe(&protected, |shell, _, event, cx| {
+            if *event == InputEvent::Changed {
+                shell.repo_protected_edited(cx);
+            }
+        })
+        .detach();
+        RepoForm {
+            key,
+            protected,
+            edits: 0,
+        }
+    }
+}
+
+impl Shell {
+    /// Changes this repository's own settings, through the fleet (which saves them).
+    fn change_repo(
+        &mut self,
+        key: &RepoKey,
+        change: impl FnOnce(&mut RepoSettings),
+        cx: &mut Context<Self>,
+    ) {
+        let mut new = self.fleet.read(cx).settings.clone();
+        let mut own = new.repos.get(key).cloned().unwrap_or_default();
+        change(&mut own);
+        if own == RepoSettings::default() {
+            new.repos.remove(key);
+        } else {
+            new.repos.insert(key.clone(), own);
+        }
+        self.fleet
+            .update(cx, |fleet, cx| fleet.change_settings(new, cx));
+    }
+
+    fn repo_protected_edited(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = self.repo_form.as_mut() else {
+            return;
+        };
+        form.edits += 1;
+        let edits = form.edits;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(600))
+                .await;
+            this.update(cx, |shell, cx| {
+                let Some(form) = shell.repo_form.as_ref().filter(|f| f.edits == edits) else {
+                    return;
+                };
+                let key = form.key.clone();
+                let names: Vec<String> = form
+                    .protected
+                    .read(cx)
+                    .text()
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                shell.change_repo(&key, |own| own.protected_branches = names, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn repo_settings_panel(
+        &self,
+        this: gpui::WeakEntity<Shell>,
+        settings: &Settings,
+        key: &RepoKey,
+        cx: &App,
+    ) -> AnyElement {
+        let t = theme(cx);
+        let hidden_by_fleet = settings
+            .hidden
+            .iter()
+            .find(|p| canopy_core::settings::matches_pattern(p, key.as_str()))
+            .cloned();
+        let hide = {
+            let (this, key) = (this.clone(), key.clone());
+            switch(
+                "repo-hidden",
+                is_hidden(settings, &key),
+                hidden_by_fleet.is_some(),
+                cx,
+                move |on, _, cx| {
+                    this.update(cx, |s, cx| s.change_repo(&key, |own| own.hidden = on, cx))
+                        .ok();
+                },
+            )
+        };
+        let fetch = {
+            let (this, key) = (this.clone(), key.clone());
+            switch(
+                "repo-fetch",
+                auto_fetch(settings, &key),
+                !settings.auto_fetch,
+                cx,
+                move |on, _, cx| {
+                    this.update(cx, |s, cx| {
+                        s.change_repo(&key, |own| own.auto_fetch = on, cx)
+                    })
+                    .ok();
+                },
+            )
+        };
+        let line = |label: &'static str, note: Option<String>, control: gpui::AnyElement| {
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .child(div().text_sm().child(label))
+                        .when_some(note, |d, n| {
+                            d.child(div().text_xs().text_color(t.text_faint).child(n))
+                        }),
+                )
+                .child(control)
+        };
+        panel("This repository", cx)
+            .child(line(
+                "Hide from the dashboard",
+                hidden_by_fleet.map(|p| format!("Hidden by the fleet's pattern {p}")),
+                hide.into_any_element(),
+            ))
+            .child(line(
+                "Fetch in the background",
+                (!settings.auto_fetch).then(|| "Off for every repository in Settings".to_owned()),
+                fetch.into_any_element(),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_sm().child("Protected branches"))
+                    .child(
+                        div().flex().flex_wrap().gap_1().children(
+                            settings
+                                .protected_branches
+                                .iter()
+                                .map(|p| badge(format!("{p} (all repositories)"), Tone::Idle, cx)),
+                        ),
+                    )
+                    .children(
+                        self.repo_form
+                            .as_ref()
+                            .filter(|f| &f.key == key)
+                            .map(|f| f.protected.clone()),
+                    ),
+            )
+            .into_any_element()
+    }
 }

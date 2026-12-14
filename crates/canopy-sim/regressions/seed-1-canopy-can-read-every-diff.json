@@ -1,0 +1,21 @@
+{
+  "seed": 1,
+  "rule": "Canopy can read every diff",
+  "message": "Canopy can read every diff (\"couldn't read git's diff: * Unmerged path a.txt\")",
+  "trace": [
+    "Collide:refused:3"
+  ],
+  "actions": [
+    {
+      "kind": "Collide",
+      "u": [
+        0.759893219038971,
+        0.14062237691440482,
+        0.46629877797527486,
+        0.25369917518375207,
+        0.7080528277545944,
+        0.7604000962885298
+      ]
+    }
+  ]
+}

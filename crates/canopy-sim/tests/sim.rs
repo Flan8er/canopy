@@ -114,7 +114,7 @@ fn replays_every_saved_failure() {
 /// RULES.md SIM-9: the simulation reaches what it claims to.
 #[test]
 fn exercises_what_it_claims_to() {
-    let runs: Vec<_> = (4242..4246).map(|seed| simulate(seed, 150, None)).collect();
+    let runs: Vec<_> = (4242..4248).map(|seed| simulate(seed, 150, None)).collect();
     for run in &runs {
         assert!(run.failure.is_none(), "{:?}", run.failure);
     }

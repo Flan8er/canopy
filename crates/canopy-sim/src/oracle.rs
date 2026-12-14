@@ -139,3 +139,27 @@ pub fn read(world: &World, repo: &Path) -> Oracle {
             .is_ok();
     o
 }
+
+/// `git diff --numstat`: lines added and removed per file (binary files left out), read plainly.
+pub fn numstat(
+    world: &World,
+    repo: &Path,
+    cached: bool,
+) -> std::collections::HashMap<String, (u32, u32)> {
+    let mut args = vec!["diff", "--numstat", "--no-renames", "-z"];
+    if cached {
+        args.push("--cached");
+    }
+    let out = world.ok(repo, &args);
+    out.split('\0')
+        .filter(|r| !r.is_empty())
+        .filter_map(|record| {
+            let mut parts = record.splitn(3, '\t');
+            let (added, removed, path) = (parts.next()?, parts.next()?, parts.next()?);
+            Some((
+                path.to_owned(),
+                (added.parse().ok()?, removed.parse().ok()?),
+            ))
+        })
+        .collect()
+}

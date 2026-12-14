@@ -16,8 +16,8 @@ pub mod prelude {
         last_activity, needs_attention, scan_step,
     };
     pub use crate::repo::{
-        Counts, Operation, Reading, ReadingEffect, ReadingEvent, RepoState, Snapshot, operation,
-        repo_state,
+        ChangedFile, Changes, Counts, Operation, Reading, ReadingEffect, ReadingEvent, RepoState,
+        Side, Snapshot, changes, operation, repo_state,
     };
     pub use crate::settings::{
         INHERITED, RepoSettings, Settings, auto_fetch, is_hidden, is_protected,

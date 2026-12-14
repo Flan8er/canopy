@@ -28,7 +28,7 @@ impl Shell {
         let this = cx.entity().downgrade();
         let fleet_entity = self.fleet.clone();
         let fleet = self.fleet.read(cx);
-        let root = fleet.settings.root.display().to_string();
+        let root = fleet.root().display().to_string();
         let scanning = fleet.scanning;
 
         let entries: Vec<(&RepoKey, &RepoEntry, Option<&RepoFacts>)> = fleet
@@ -142,7 +142,7 @@ impl Shell {
                     .child(div().font_family(MONO).text_xs().truncate().child(root)),
             )
             .child(div().flex_1())
-            .child(search_field(&self.filter.query, cx))
+            .child(search_field(&self.filter_input, cx))
             .when(scanning, |d| {
                 d.child(
                     div()
@@ -161,7 +161,19 @@ impl Shell {
                 "Rescan",
                 cx,
                 move |_, _, cx| fleet_entity.update(cx, |f, cx| f.rescan(cx)),
-            ));
+            ))
+            .child({
+                let this = this.clone();
+                icon_button(
+                    "settings",
+                    Icon::Settings,
+                    "Settings",
+                    cx,
+                    move |_, _, cx| {
+                        this.update(cx, |s, cx| s.open_settings(cx)).ok();
+                    },
+                )
+            });
 
         let tiles = div()
             .flex()
@@ -214,32 +226,16 @@ impl Shell {
     }
 }
 
-/// The filter-as-you-type field. It shows what's been typed; typing anywhere on the dashboard
-/// goes here.
-fn search_field(query: &str, cx: &App) -> impl IntoElement {
+/// The filter field, with a search icon before it.
+fn search_field(input: &gpui::Entity<crate::input::TextInput>, cx: &App) -> impl IntoElement {
     let t = theme(cx);
     div()
         .flex()
         .items_center()
         .gap_2()
-        .w(px(260.))
-        .px_2()
-        .py(px(5.))
-        .rounded(px(2.))
-        .border_1()
-        .border_color(if query.is_empty() { t.border } else { t.accent })
-        .bg(t.surface_alt)
-        .text_sm()
+        .w(px(280.))
         .child(icon(Icon::Search).text_color(t.text_faint))
-        .child(if query.is_empty() {
-            div().text_color(t.text_faint).child("Type to filter")
-        } else {
-            div().text_color(t.text).child(query.to_owned())
-        })
-        .when(!query.is_empty(), |d| {
-            d.child(div().flex_1())
-                .child(div().text_xs().text_color(t.text_faint).child("esc"))
-        })
+        .child(input.clone())
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -1,9 +1,12 @@
 //! The fleet's store: every repository and its reading. The shell around the reading machine
 //! (RULES.md SM-5): it runs each `ReadingEffect` and turns scans, file events, timers and finished
 //! reads into `ReadingEvent`s. Every decision is `Reading::on`'s.
+//!
+//! It also keeps the settings: saved when the Settings page changes them, re-read when the file is
+//! edited by hand, and acted on (the root, scanning, background fetching).
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use canopy_core::prelude::*;
@@ -13,18 +16,26 @@ use gpui::{Context, Task};
 use super::scan::scan;
 use super::watch::{Watch, watch};
 use crate::clock;
+use crate::settings_file;
 
 /// How long file events must stop before a changed repository is read again.
 const QUIET: Duration = Duration::from_millis(400);
 /// How often the store looks at file events and quiet repositories.
 const TICK: Duration = Duration::from_millis(150);
+/// At most this many background fetches at once.
+const FETCHES_AT_ONCE: usize = 3;
 
 pub struct Fleet {
     pub settings: Settings,
+    /// The root for this run only (`--root`), instead of the saved one. Never saved.
+    pub root_override: Option<PathBuf>,
+    /// Why the settings file couldn't be used, if it couldn't (the last good settings stay).
+    pub settings_error: Option<String>,
     pub repos: BTreeMap<RepoKey, RepoEntry>,
     pub scanning: bool,
     git: Git,
     watch: Option<Watch>,
+    config_watch: Option<Watch>,
     _ticker: Option<Task<()>>,
 }
 
@@ -34,6 +45,8 @@ pub struct RepoEntry {
     pub fetch: FetchState,
     /// When the last file event arrived, while waiting for quiet.
     changed_at: Option<Instant>,
+    /// When Canopy last started a fetch here (by hand or in the background).
+    fetched_at: Option<Instant>,
 }
 
 /// A fetch Canopy is running for a repository.
@@ -46,20 +59,38 @@ pub enum FetchState {
 }
 
 impl Fleet {
-    pub fn new(settings: Settings) -> Self {
+    pub fn new(
+        settings: Settings,
+        root_override: Option<PathBuf>,
+        settings_error: Option<String>,
+    ) -> Self {
         Fleet {
             settings,
+            root_override,
+            settings_error,
             repos: BTreeMap::new(),
             scanning: false,
             git: Git::new(),
             watch: None,
+            config_watch: None,
             _ticker: None,
         }
     }
 
+    /// The folder being looked at: `--root` for this run, or the saved one.
+    pub fn root(&self) -> &Path {
+        self.root_override.as_deref().unwrap_or(&self.settings.root)
+    }
+
     /// Starts watching, scanning and ticking.
     pub fn boot(&mut self, cx: &mut Context<Self>) {
-        self.watch = watch(&self.settings.root);
+        self.watch = watch(self.root());
+        self.config_watch = settings_file::path()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .and_then(|dir| {
+                let _ = std::fs::create_dir_all(&dir);
+                watch(&dir)
+            });
         self.rescan(cx);
         self._ticker = Some(cx.spawn(async move |this, cx| {
             loop {
@@ -79,10 +110,11 @@ impl Fleet {
         self.scanning = true;
         cx.notify();
         let settings = self.settings.clone();
+        let root = self.root().to_path_buf();
         cx.spawn(async move |this, cx| {
             let found = cx
                 .background_executor()
-                .spawn(async move { scan(&settings, &settings.root) })
+                .spawn(async move { scan(&settings, &root) })
                 .await;
             this.update(cx, |fleet, cx| fleet.apply_scan(found, cx))
                 .ok();
@@ -107,6 +139,7 @@ impl Fleet {
                 reading: Reading::Unread,
                 fetch: FetchState::Idle,
                 changed_at: None,
+                fetched_at: None,
             });
             self.send(&key, ReadingEvent::Found, cx);
         }
@@ -199,6 +232,96 @@ impl Fleet {
             }
             self.send(&key, ReadingEvent::Quiet, cx);
         }
+
+        let config_changed = self
+            .config_watch
+            .as_ref()
+            .is_some_and(|w| w.changed.try_iter().count() > 0);
+        if config_changed {
+            self.reload_settings(cx);
+        }
+        self.fetch_in_background(cx);
+    }
+
+    /// Settings from the Settings page: used at once, and saved.
+    pub fn change_settings(&mut self, new: Settings, cx: &mut Context<Self>) {
+        if new == self.settings {
+            return;
+        }
+        self.settings_error = settings_file::save(&new).err();
+        self.use_settings(new, cx);
+    }
+
+    /// The settings file changed on disk (by hand, or by our own save): use it if it's valid and
+    /// different; if it's invalid, say why and keep the last good settings.
+    fn reload_settings(&mut self, cx: &mut Context<Self>) {
+        match settings_file::load() {
+            Ok(Some(loaded)) => {
+                self.settings_error = None;
+                self.use_settings(loaded, cx);
+            }
+            Ok(None) => {}
+            Err(reason) => {
+                self.settings_error = Some(reason);
+                cx.notify();
+            }
+        }
+    }
+
+    fn use_settings(&mut self, new: Settings, cx: &mut Context<Self>) {
+        if new == self.settings {
+            return;
+        }
+        let rescan = new.root != self.settings.root
+            || new.depth != self.settings.depth
+            || new.skip != self.settings.skip;
+        let rewatch = new.root != self.settings.root && self.root_override.is_none();
+        self.settings = new;
+        if rewatch {
+            // A new root: start over.
+            self.repos.clear();
+            self.watch = watch(self.root());
+        }
+        if rescan {
+            self.rescan(cx);
+        }
+        cx.notify();
+    }
+
+    /// Background fetching (`auto_fetch`): a repository with a remote is fetched once its last
+    /// fetch is older than the interval, a few at a time.
+    fn fetch_in_background(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.auto_fetch {
+            return;
+        }
+        let every = Duration::from_secs(u64::from(self.settings.fetch_every_minutes.max(1)) * 60);
+        let running = self
+            .repos
+            .values()
+            .filter(|e| e.fetch == FetchState::Running)
+            .count();
+        let now = clock::now();
+        let due: Vec<RepoKey> = self
+            .repos
+            .iter()
+            .filter(|(key, entry)| {
+                let Some(facts) = entry.reading.snapshot().map(|s| &s.facts) else {
+                    return false;
+                };
+                auto_fetch(&self.settings, key)
+                    && !facts.remotes.is_empty()
+                    && entry.fetch != FetchState::Running
+                    && entry.fetched_at.is_none_or(|at| at.elapsed() >= every)
+                    && facts
+                        .last_fetch
+                        .is_none_or(|at| at.seconds_until(now) >= every.as_secs() as i64)
+            })
+            .map(|(k, _)| k.clone())
+            .take(FETCHES_AT_ONCE.saturating_sub(running))
+            .collect();
+        for key in due {
+            self.fetch(&key, cx);
+        }
     }
 
     pub fn refresh(&mut self, key: &RepoKey, cx: &mut Context<Self>) {
@@ -214,6 +337,7 @@ impl Fleet {
             return;
         }
         entry.fetch = FetchState::Running;
+        entry.fetched_at = Some(Instant::now());
         let path = entry.path.clone();
         let git = self.git.clone();
         let key = key.clone();

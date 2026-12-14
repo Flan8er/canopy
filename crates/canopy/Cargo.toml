@@ -13,3 +13,4 @@ gpui_platform.workspace = true
 notify = "8"
 dirs = "6"
 serde_json = "1"
+unicode-segmentation = "1"

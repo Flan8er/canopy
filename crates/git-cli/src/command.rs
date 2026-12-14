@@ -76,6 +76,13 @@ git_commands! {
         HeadCommit(HeadCommit),
         RemoteList(RemoteList),
         Fetch(Fetch),
+        Diff(Diff),
+        Log(Log),
+        Stage(Stage),
+        Unstage(Unstage),
+        UnstageNew(UnstageNew),
+        ApplyPatch(ApplyPatch),
+        Commit(Commit),
     }
 }
 

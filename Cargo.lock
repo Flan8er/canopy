@@ -743,6 +743,7 @@ dependencies = [
  "gpui_platform",
  "notify",
  "serde_json",
+ "unicode-segmentation",
 ]
 
 [[package]]

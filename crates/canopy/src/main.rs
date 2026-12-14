@@ -9,8 +9,11 @@ mod clock;
 mod dashboard;
 mod fleet;
 mod icons;
+mod input;
 mod repo_page;
+mod repo_work;
 mod settings_file;
+mod settings_page;
 mod shell;
 mod theme;
 mod ui;
@@ -26,15 +29,16 @@ use crate::shell::{Appearance, Shell};
 use crate::theme::Theme;
 
 fn main() {
-    let mut settings = settings_file::load();
+    let (settings, settings_error) = match settings_file::load() {
+        Ok(saved) => (saved.unwrap_or_else(settings_file::defaults), None),
+        Err(reason) => (settings_file::defaults(), Some(reason)),
+    };
     let args: Vec<String> = std::env::args().collect();
-    if let Some(root) = args
+    let root_override = args
         .iter()
         .position(|a| a == "--root")
         .and_then(|i| args.get(i + 1))
-    {
-        settings.root = PathBuf::from(root);
-    }
+        .map(PathBuf::from);
     let appearance = match args
         .iter()
         .position(|a| a == "--appearance")
@@ -48,8 +52,9 @@ fn main() {
 
     application().with_assets(Assets).run(move |cx: &mut App| {
         theme::load_fonts(cx);
+        input::bind_keys(cx);
         cx.set_global(Theme::light());
-        let fleet = cx.new(|_| Fleet::new(settings));
+        let fleet = cx.new(|_| Fleet::new(settings, root_override, settings_error));
         fleet.update(cx, |f, cx| f.boot(cx));
 
         let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);

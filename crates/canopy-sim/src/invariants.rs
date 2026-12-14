@@ -96,6 +96,7 @@ pub fn check(world: &World, repo: &Path) -> Result<Seen, Broken> {
     }
 
     check_attention(&facts, &truth)?;
+    check_changes(world, repo, &facts, &truth)?;
 
     Ok(Seen {
         operation: canopy_core::repo::operation(&facts.markers),
@@ -180,4 +181,57 @@ fn name(operation: Operation) -> &'static str {
         Operation::Reverting => "revert",
         Operation::Bisecting => "bisect",
     }
+}
+
+/// The Changes tab lists every file git shows, on each side; and Canopy's diff of each changed file
+/// adds and removes as many lines as `git diff --numstat` says.
+fn check_changes(
+    world: &World,
+    repo: &Path,
+    facts: &RepoFacts,
+    truth: &Oracle,
+) -> Result<(), Broken> {
+    let groups = changes(&facts.status);
+    let listed = (
+        groups.staged.len() as u32,
+        groups.unstaged.len() as u32,
+        groups.untracked.len() as u32,
+        groups.conflicted.len() as u32,
+    );
+    let expected = (
+        truth.staged,
+        truth.unstaged,
+        truth.untracked,
+        truth.conflicted,
+    );
+    if listed != expected {
+        broken(
+            "the Changes tab lists every file git shows, on each side",
+            (listed, expected),
+        )?;
+    }
+    for cached in [false, true] {
+        let diff = match world.git().read(
+            repo,
+            Diff {
+                cached,
+                ..Default::default()
+            },
+        ) {
+            Ok(diff) => diff,
+            Err(e) => return broken("Canopy can read every diff", e.to_string()),
+        };
+        let numstat = oracle::numstat(world, repo, cached);
+        for file in diff.iter().filter(|f| !f.binary && !f.combined) {
+            let (added, removed) = file.counts();
+            match numstat.get(file.path.as_str()) {
+                Some(&(a, r)) if (a, r) == (added, removed) => {}
+                other => broken(
+                    "each file's diff adds and removes what git says",
+                    (file.path.as_str(), cached, (added, removed), other),
+                )?,
+            }
+        }
+    }
+    Ok(())
 }

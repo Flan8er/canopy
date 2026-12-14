@@ -13,14 +13,17 @@ pub enum Plant {
     BisectIgnored,
     /// A gone upstream reads as up to date.
     GoneLooksUpToDate,
+    /// The Changes tab lists a file changed on both sides only as staged.
+    BothSidesListedOnce,
 }
 
 impl Plant {
-    pub const ALL: [Plant; 4] = [
+    pub const ALL: [Plant; 5] = [
         Plant::UntrackedNotCounted,
         Plant::AheadBehindSwapped,
         Plant::BisectIgnored,
         Plant::GoneLooksUpToDate,
+        Plant::BothSidesListedOnce,
     ];
 }
 

@@ -162,3 +162,31 @@ pub fn tab(
             )
         })
 }
+
+/// An on/off switch. A locked switch shows a value set elsewhere (the fleet's, for a repository's
+/// setting) and can't be changed here (RULES.md HIER-3).
+pub fn switch(
+    id: impl Into<ElementId>,
+    on: bool,
+    locked: bool,
+    cx: &App,
+    on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let t = theme(cx);
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .w(px(34.))
+        .h(px(20.))
+        .p(px(3.))
+        .rounded_full()
+        .flex()
+        .when(on, |d| d.justify_end().bg(t.accent))
+        .when(!on, |d| d.justify_start().bg(t.border))
+        .when(locked, |d| d.opacity(0.5))
+        .when(!locked, |d| {
+            d.cursor_pointer()
+                .on_click(move |_, window, cx| on_toggle(!on, window, cx))
+        })
+        .child(div().size(px(14.)).rounded_full().bg(gpui::white()))
+}
