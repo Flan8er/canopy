@@ -245,21 +245,14 @@ impl Jobs {
                         (step.command.to_string(), result, began.elapsed())
                     };
                     if save_first {
-                        let save = Step::from(Command::from(StashCreate::default()));
-                        let (line, result, took) = run(&save);
-                        if let Ok(out) = &result
-                            && let Ok(Some(id)) = StashCreate::parse(&out.stdout)
-                        {
-                            let pin = Step::from(Command::from(UpdateRef {
-                                name: Some(request.before.pin.clone()),
-                                value: Some(id.clone().into()),
-                            }));
-                            results.push((line, result, took));
-                            results.push(run(&pin));
-                            saved = Some(id);
-                        } else {
-                            results.push((line, result, took));
-                        }
+                        let began = Instant::now();
+                        let (ran, id) = save_changes(&git, &request.path, &request.before.pin);
+                        let took = began.elapsed() / ran.len().max(1) as u32;
+                        results.extend(
+                            ran.into_iter()
+                                .map(|(command, result)| (command.to_string(), result, took)),
+                        );
+                        saved = id;
                     }
                     results.push(run(&request.steps[n]));
                     (results, saved)

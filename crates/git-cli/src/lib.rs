@@ -32,6 +32,7 @@ pub mod commands;
 pub mod exec;
 pub mod output;
 pub mod repo;
+mod save;
 pub mod types;
 
 /// Everything needed to build, run and read commands: `use git_cli::prelude::*;`
@@ -41,6 +42,7 @@ pub mod prelude {
     pub use crate::exec::{Git, GitError, Output, Runner, Stop};
     pub use crate::output::{OutputError, Query};
     pub use crate::repo::{Markers, RebaseProgress, RepoFacts, read_repo};
+    pub use crate::save::save_changes;
     pub use crate::types::{
         BranchName, CommitId, FilePath, ParseValueError, RefName, RemoteName, Revision, TagName,
         Timestamp,

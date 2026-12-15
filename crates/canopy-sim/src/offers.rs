@@ -170,24 +170,18 @@ fn run(
     } else {
         repo.to_path_buf()
     };
-    if offer.saves_worktree()
-        && let Ok(Some(id)) = git.read(&place, StashCreate::default())
-    {
-        let pinned = git.run(
-            &place,
-            &UpdateRef {
-                name: Some(pin.clone()),
-                value: Some(id.clone().into()),
-            }
-            .into(),
-        );
-        if let Err(e) = pinned {
+    if offer.saves_worktree() {
+        let (ran, saved) = save_changes(&git, &place, &pin);
+        if let Some((command, Err(e))) = ran.last() {
             return Err(Outcome::Failed(
                 index,
-                format!("pinning for {offer:?}: {}", e.reason()),
+                format!(
+                    "saving the changes before {offer:?}: `{command}`: {}",
+                    e.reason()
+                ),
             ));
         }
-        before.saved = Some(id);
+        before.saved = saved;
     }
     for step in offer.steps(&pin) {
         if let Err(e) = git.run_with_input(&place, &step.command, step.input.as_deref()) {
@@ -520,12 +514,14 @@ impl Print {
                 vec![same("the branches", &self.branches, &after.branches)]
             }
             // Moving the branch back keeps every edit, but may unstage it (`reset --keep`).
-            Restore::MoveHead { saved: None, .. } => vec![
+            Restore::MoveHead { saved: None, .. } | Restore::ResetBack { soft: false, .. } => vec![
                 same("HEAD", &self.head, &after.head),
                 same("the branches", &self.branches, &after.branches),
                 same("the edits", &self.edits, &after.edits),
             ],
-            Restore::MoveHead { saved: Some(_), .. } | Restore::UnAmend { .. } => vec![
+            Restore::MoveHead { saved: Some(_), .. }
+            | Restore::ResetBack { soft: true, .. }
+            | Restore::UnAmend { .. } => vec![
                 same("HEAD", &self.head, &after.head),
                 same("the branches", &self.branches, &after.branches),
                 same("the staged changes", &self.index, &after.index),

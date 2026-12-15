@@ -230,20 +230,6 @@ git_args! {
 }
 
 git_args! {
-    /// `git stash create`: a commit of the uncommitted changes to tracked files, without touching
-    /// them or the stash list. Prints nothing when there are none.
-    pub struct StashCreate: write ["stash", "create"] {}
-}
-
-impl Query for StashCreate {
-    type Output = Option<CommitId>;
-    fn parse(stdout: &str) -> Result<Option<CommitId>, OutputError> {
-        let id = stdout.trim();
-        Ok((!id.is_empty()).then(|| CommitId::new(id)))
-    }
-}
-
-git_args! {
     /// `git restore --source`: set files to how they are in another commit or tree, in the index,
     /// the working tree, or both. A tracked file the source doesn't have is removed.
     pub struct RestoreFrom: write ["restore"] {

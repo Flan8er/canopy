@@ -46,6 +46,13 @@ pub enum Restore {
         to: CommitId,
         saved: Option<String>,
     },
+    /// Undo a reset that kept the changes, with the reset that mirrors it: `soft` puts the branch
+    /// back and keeps everything exactly; otherwise (mixed) every edit is kept, staged ones come
+    /// back unstaged. (`reset --keep` would refuse: the kept changes are what it would overwrite.)
+    ResetBack {
+        to: CommitId,
+        soft: bool,
+    },
     /// Apply discarded changes again (kept under a pin).
     ApplySaved {
         pin: String,
@@ -164,6 +171,11 @@ impl Restore {
                 .into(),
                 input: Some(patch.clone()),
             }],
+            Restore::ResetBack { to, soft } => vec![step(Reset {
+                soft: *soft,
+                commit: rev(to),
+                ..Reset::default()
+            })],
             Restore::UnAmend { previous } => vec![step(Reset {
                 soft: true,
                 commit: rev(previous),
@@ -247,7 +259,7 @@ impl Restore {
             Restore::CreateBranch { branch, .. } => !has_branch(branch),
             // Only while HEAD is where the undone offer left it: undoing after more commits would
             // take those away too.
-            Restore::MoveHead { .. } | Restore::UnAmend { .. } => {
+            Restore::MoveHead { .. } | Restore::ResetBack { .. } | Restore::UnAmend { .. } => {
                 !busy && head_after.is_some() && facts.status.head.commit.as_ref() == head_after
             }
             // A stash won't apply over a conflict; a patch applies whenever its lines are there.

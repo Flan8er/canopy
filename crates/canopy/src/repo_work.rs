@@ -223,7 +223,10 @@ impl Shell {
             .get(&entry.repo)
             .and_then(|e| e.reading.snapshot())
             .is_some_and(|s| !changes(&s.facts.status).staged.is_empty());
-        let unstages = matches!(entry.restore, Restore::MoveHead { saved: None, .. }) && staged;
+        let unstages = matches!(
+            entry.restore,
+            Restore::MoveHead { saved: None, .. } | Restore::ResetBack { soft: false, .. }
+        ) && staged;
         let done = if unstages {
             format!(
                 "Undone: {}. Your staged edits are kept, now unstaged.",

@@ -1,0 +1,45 @@
+{
+  "seed": 7,
+  "rule": "Canopy's own git commands work on a healthy repository",
+  "message": "Canopy's own git commands work on a healthy repository (undoing Reset { commit: CommitId(\"a41d3f8ebd9b987a98a7f0c7d1d981e1aecb92f7\"), mode: Hard } didn't put back the edits)",
+  "trace": [
+    "CanopyOffer:done:0",
+    "Edit:done:0",
+    "CanopyUndo:failed:0"
+  ],
+  "actions": [
+    {
+      "kind": "CanopyOffer",
+      "u": [
+        0.056418138387627326,
+        0.6172981800794785,
+        0.8905914284055388,
+        0.18584867351230272,
+        0.18146762214004541,
+        0.8871234249123418
+      ]
+    },
+    {
+      "kind": "Edit",
+      "u": [
+        0.17334015186827012,
+        0.6904726861732052,
+        0.389139919761461,
+        0.5526812498270781,
+        0.6585905460822143,
+        0.9650975152333079
+      ]
+    },
+    {
+      "kind": "CanopyUndo",
+      "u": [
+        0.10749172560282316,
+        0.794005504836129,
+        0.6089663823247693,
+        0.1447495215619109,
+        0.972957582199874,
+        0.09320174430119432
+      ]
+    }
+  ]
+}

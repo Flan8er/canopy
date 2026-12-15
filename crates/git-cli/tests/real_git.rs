@@ -556,3 +556,33 @@ fn a_new_repository_unstages_with_rm_cached() {
         }]
     );
 }
+
+/// Saving keeps a copy of every change (untracked files included) under the pin, and leaves the
+/// folder, the index and the stash list exactly as they were.
+#[test]
+fn save_changes_keeps_a_copy_and_changes_nothing() {
+    let scratch = Scratch::new("save");
+    let (repo, _) = repo_with_remote(&scratch);
+    write(&repo, "a.txt", "staged\n");
+    sh(&repo, &["add", "a.txt"]);
+    write(&repo, "a.txt", "staged and then edited\n");
+    write(&repo, "new.txt", "untracked\n");
+    let status = |repo: &Path| sh(repo, &["status", "--porcelain"]);
+    let before = (status(&repo), sh(&repo, &["diff", "--cached"]), sh(&repo, &["stash", "list"]));
+
+    let pin = "refs/canopy/undo/test";
+    let (ran, saved) = save_changes(&git(), &repo, pin);
+    assert!(ran.iter().all(|(_, r)| r.is_ok()), "{ran:?}");
+    let saved = saved.expect("there were changes to save");
+
+    let after = (status(&repo), sh(&repo, &["diff", "--cached"]), sh(&repo, &["stash", "list"]));
+    assert_eq!(after, before, "saving changed the folder, the index or the stash list");
+    assert_eq!(sh(&repo, &["rev-parse", pin]).trim(), saved.as_str());
+    let kept = sh(&repo, &["show", &format!("{pin}^3:new.txt")]);
+    assert_eq!(kept, "untracked\n", "the untracked file is kept too");
+
+    // Nothing to save: nothing pinned.
+    sh(&repo, &["stash", "push", "--include-untracked"]);
+    let (_, none) = save_changes(&git(), &repo, "refs/canopy/undo/none");
+    assert_eq!(none, None);
+}

@@ -135,15 +135,17 @@ terminal. Jobs have no time limit; they can be cancelled.
 | From | Event | To | Does |
 |---|---|---|---|
 | — | the user asks (discard, drop, delete, force push, reset hard, remove) | Confirming | say exactly what goes (twice for a protected branch) |
-| Confirming | confirmed | Running (a job) | a hard reset first saves the working tree (`stash create`) and pins it |
+| Confirming | confirmed | Running (a job) | a hard reset first saves every change, untracked files too, and pins it (`git_cli::save_changes`) |
 | Running | succeeded | Done | journal its `Restore`, with where HEAD ended up |
 | Done | the user undoes, while `Restore::applies` | Undoing (a job) | run the restore, then let go of its pin |
 
 What each offer's undo is, and when it still applies, is `Offer::undo` and `Restore::applies`
 (`offers/restore.rs`). An undo that moves the branch back (merge, pull, rebase, revert,
 cherry-pick, amend) is offered only while HEAD is where the change left it, and keeps every edit
-made since; staged edits come back unstaged. Discards are kept as a stash commit under the pin,
-never on the user's stash list. Journal and log are kept `activity_days` (default 30), the journal
+made since; staged edits come back unstaged. A reset that kept its changes is undone by the reset
+that mirrors it (soft: exactly; mixed: edits kept, unstaged); a hard reset by moving back and
+applying the changes it saved. Discards are kept as a stash commit under the pin, never on the
+user's stash list; undoing one file's discard restores only that file from the stash's parts. Journal and log are kept `activity_days` (default 30), the journal
 at most 20 entries per repo.
 
 ## 4. Levels (HIER-3)
@@ -212,6 +214,6 @@ is churned on its own (`jobs.rs`). Ten planted bugs, one per feature, must each 
 | 10 | 2026-12-13 | How long the log and undo are kept | `activity_days` in Settings, default 30, plus a Clear button; output capped at 16 KB a command; background fetches kept on disk only when they fail |
 | 11 | 2026-12-13 | Open in editor and terminal | Two Settings fields with per-platform defaults (`zed`/`code`; Terminal, `x-terminal-emulator`, `wt`); an editor not on PATH opens as an app on macOS |
 | 12 | 2026-12-13 | Clone and new repository | From the dashboard header; a clone's source is a URL or a folder on disk |
-| 13 | 2026-12-13 | What undoing a branch move promises | Every edit is kept, though staged edits come back unstaged (`reset --keep`); a hard reset's undo restores staging exactly (its changes were saved first) |
+| 13 | 2026-12-13 | What undoing a branch move promises | Every edit is kept, though staged edits come back unstaged (`reset --keep`, or a mixed reset back); the notice says so when it happens. A soft reset's and a hard reset's undo restore staging exactly |
 | 14 | 2026-12-13 | Closing the window | Quits the app, on every platform (`QuitMode::LastWindowClosed`) |
 | 15 | 2026-12-13 | Selecting text | Values (hashes, paths, URLs, commands) copy on click; diffs and command output have a Copy button. No free selection of static text: GPUI has none built in |

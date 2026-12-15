@@ -121,7 +121,6 @@ git_commands! {
         TagCreate(TagCreate),
         TagDelete(TagDelete),
         StashPush(StashPush),
-        StashCreate(StashCreate),
         CheckoutSide(CheckoutSide),
         RestoreFrom(RestoreFrom),
         UpdateRef(UpdateRef),

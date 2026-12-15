@@ -667,14 +667,15 @@ pub fn apply(world: &mut World, action: &Action) -> Outcome {
             if h.busy {
                 return Outcome::Skipped;
             }
-            let _ = world.sh(&elsewhere, &["fetch", "-q", "--prune", "origin"]);
-            let target = format!("origin/{branch}");
+            // A branch never pushed is published first: diverging needs one on both sides.
             if world
-                .sh(&elsewhere, &["rev-parse", "--verify", "--quiet", &target])
+                .sh(&h.path, &["push", "-q", "-u", "origin", &branch])
                 .is_err()
             {
-                return Outcome::Skipped; // never pushed
+                return Outcome::Refused(index);
             }
+            let _ = world.sh(&elsewhere, &["fetch", "-q", "--prune", "origin"]);
+            let target = format!("origin/{branch}");
             world.ok(&elsewhere, &["checkout", "-q", "-B", "work", &target]);
             commit_line(world, &elsewhere, pick(FILES, u1).unwrap(), "theirs");
             if world

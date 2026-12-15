@@ -647,9 +647,16 @@ impl Offer {
                 patch: patch.clone(),
             }),
             Offer::Amend { .. } => head().map(|previous| Restore::UnAmend { previous }),
-            Offer::Reset { .. } => head().map(|to| Restore::MoveHead {
+            Offer::Reset {
+                mode: ResetMode::Hard,
+                ..
+            } => head().map(|to| Restore::MoveHead {
                 to,
                 saved: before.saved.as_ref().map(|_| before.pin.clone()),
+            }),
+            Offer::Reset { mode, .. } => head().map(|to| Restore::ResetBack {
+                to,
+                soft: *mode == ResetMode::Soft,
             }),
             // Anything that moves the current branch: put it back where it was.
             Offer::Merge { .. }
